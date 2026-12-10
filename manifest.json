@@ -1,0 +1,24 @@
+{
+  "name": "Calculadora Concurso Traslados 2026-27 Andalucía",
+  "short_name": "Calculadora Traslados 2026-27",
+  "description": "Calculadora para el Concurso General de Traslados 2026-27 en Andalucía",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#fff8f1",
+  "theme_color": "#b54a00",
+  "icons": [
+    {
+      "src": "./icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

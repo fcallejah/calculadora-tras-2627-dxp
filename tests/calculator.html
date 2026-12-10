@@ -1,0 +1,1980 @@
+<!doctype html>
+<html lang="es">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Pruebas de la calculadora</title>
+</head>
+<body>
+    <h1>Pruebas de la calculadora</h1>
+    <pre id="results" aria-live="polite">Ejecutando...</pre>
+    <iframe id="calculator" title="Calculadora de prueba" style="width: 375px; height: 740px; border: 0"></iframe>
+    <script>
+        const results = [];
+        const assert = (condition, message) => { if (!condition) throw new Error(message); };
+        const near = (actual, expected) => assert(Math.abs(actual - expected) < 0.000001, `${actual} != ${expected}`);
+        const renderResults = () => {
+            document.getElementById('results').textContent = results.map(r => `${r.passed ? 'PASS' : 'FAIL'} ${r.name}${r.error ? ': ' + r.error : ''}`).join('\n');
+        };
+        const test = async (name, check) => {
+            try {
+                await check();
+                results.push({ name, passed: true });
+            } catch (error) {
+                results.push({ name, passed: false, error: error.message });
+            }
+            renderResults();
+        };
+        const frame = document.getElementById('calculator');
+        frame.onload = async () => {
+            const app = frame.contentWindow;
+            const api = app.eval(`({
+                INITIAL_STATE, Calculators, SERVICE_PERIODS, SERVICE_COUNTS, ACLES_CERTIFICATES,
+                getLimitedMeritState, getServiceCountLimit, getIdiomasBreakdown, completeMonthsBetween,
+                getProrationResult, getNumericValidationIssues, hasEligiblePostponedPractice,
+                renderSection1, renderSection3, renderSection4, renderSection5, renderSection6, renderPositionsSection, renderSummary, renderBreakdown,
+                renderServiceLimitSummary, addIdiomaForOrigin, updateIdioma, handleInput,
+                renderSeniorityWizardStep, applySeniorityWizard,
+                randomizeWavePhases,
+                getBilingualResult, setBilingualAnswer, setPuestoAnswer, setPuestoBilingualSpecialty, setPuestoAdditionalBilingualAnswer, renderPuestoFinalSummary, Tabs, loadState,
+                getState: () => state,
+                setState: value => { state = value; },
+                disableSaving: () => { saveState = () => {}; }
+            })`);
+            api.disableSaving();
+            const fresh = (overrides = {}) => ({ ...structuredClone(api.INITIAL_STATE), ...overrides });
+            const parsed = html => {
+                const element = app.document.createElement('div');
+                element.innerHTML = html;
+                return element;
+            };
+            await test('Bienvenida y pie muestran los contactos del sindicato', () => {
+                let expectedLinks;
+                for (const context of ['landing', 1, 8]) {
+                    if (context !== 'landing') app.switchTab(context);
+                    const container = context === 'landing'
+                        ? app.document.querySelector('#landing-page')
+                        : app.document.querySelector('.credits-wave-credit');
+                    const links = [...container.querySelectorAll('.union-contact a')];
+                    const destinations = links.map(link => link.href);
+                    assert(links.length === 9, `Enlaces incorrectos en ${context}`);
+                    if (expectedLinks) assert(JSON.stringify(destinations) === JSON.stringify(expectedLinks), 'Los contactos no coinciden');
+                    else expectedLinks = destinations;
+                    for (const link of links) {
+                        assert(link.target === '_blank' && link.rel.includes('noopener') && link.rel.includes('noreferrer'), 'Enlace externo inseguro');
+                    }
+                }
+                assert(app.document.querySelector('#landing-page .affiliate-link').href === 'https://www.docentesxlapublica.com/afiliate/', 'Falta el enlace de afiliación inicial');
+                assert(app.document.querySelector('header .affiliate-link').href === 'https://www.docentesxlapublica.com/afiliate/', 'Falta el enlace de afiliación de cabecera');
+                assert(app.document.querySelector('#landing-page .union-logo').getAttribute('src') === './logo-sindicato.jpg', 'Falta el logotipo');
+            });
+            await test('Bienvenida bloquea el fondo y permite leer la tarjeta en pantallas bajas', () => {
+                const root = app.document.documentElement;
+                const card = app.document.querySelector('#landing-page > .landing-card');
+                assert(app.getComputedStyle(root).overflowY === 'hidden', 'El fondo se desplaza');
+                assert(app.getComputedStyle(root).scrollbarWidth === 'none', 'La raiz muestra la barra durante la bienvenida');
+                assert(app.getComputedStyle(app.document.body).scrollbarWidth === 'none', 'El cuerpo muestra la barra durante la bienvenida');
+                assert(app.getComputedStyle(root, '::-webkit-scrollbar').width === '0px', 'La barra inicial conserva ancho en Chromium');
+                frame.style.height = '400px';
+                assert(card.getBoundingClientRect().top >= 0, 'Se corta el inicio de la tarjeta');
+                assert(card.getBoundingClientRect().bottom <= app.innerHeight, 'Se corta el final de la tarjeta');
+                assert(app.getComputedStyle(card).overflowY === 'auto', 'La tarjeta no permite desplazarse');
+                assert(app.getComputedStyle(card).scrollbarWidth === 'none', 'La bienvenida muestra la barra de desplazamiento');
+                assert(app.getComputedStyle(card, '::-webkit-scrollbar').display === 'none', 'La barra no se oculta en WebKit');
+                card.scrollTop = card.scrollHeight;
+                assert(card.scrollTop > 0, 'Ocultar la barra impide leer el final de la bienvenida');
+                card.scrollTop = 0;
+                app.closeLanding();
+                assert(!root.classList.contains('landing-open'), 'El bloqueo persiste al entrar');
+                assert(app.getComputedStyle(root).overflowY !== 'hidden', 'No se restaura el scroll');
+                assert(app.getComputedStyle(root).scrollbarWidth !== 'none', 'La barra de la calculadora sigue oculta tras entrar');
+                frame.style.height = '740px';
+            });
+            await test('Estado inicial sin puntos', () => near(api.Calculators.total(fresh()), 0));
+            await test('Bilingues: EOI y certificados concretos, nunca nivel ACLES generico', () => {
+                const bilingual = { ...api.INITIAL_STATE.bilingual, enabled: true, specialty: '590001', language: 'Inglés' };
+                for (const [merit, expected] of [
+                    [{ idioma: 'Inglés', origen: 'EOI', nivel: 'B2' }, 'yes'],
+                    [{ idioma: 'Inglés', origen: 'EOI', nivel: 'B1' }, 'pending'],
+                    [{ idioma: 'Francés', origen: 'EOI', nivel: 'C2' }, 'pending'],
+                    [{ idioma: 'Inglés', origen: 'ACLES', nivel: 'B2', certificado: 'CertAcles B2' }, 'pending'],
+                    [{ idioma: 'Inglés', origen: 'ACLES', nivel: 'B2', certificado: 'Cambridge First Certificate in English (FCE)' }, 'yes'],
+                    [{ idioma: 'Inglés', origen: 'ACLES', nivel: 'C2', certificado: 'Cambridge First Certificate in English (FCE)' }, 'pending'],
+                    [{ idioma: 'Inglés', origen: 'ACLES', nivel: 'B2', certificado: 'LanguageCert International ESOL Communicator (B2)' }, 'pending']
+                ]) {
+                    assert(api.getBilingualResult(fresh({ bilingual, idiomas: [merit] })).status === expected, `Resultado incorrecto para ${JSON.stringify(merit)}`);
+                }
+                assert(api.getBilingualResult(fresh({ bilingual: { ...bilingual, certificate: 'none' } })).status === 'no', 'Sin acreditacion debe explicar el no');
+            });
+            await test('Bilingues: especialidad, idioma y situacion de practicas', () => {
+                for (const [specialty, language, expected] of [
+                    ['590061', 'Francés', 'no'], ['590061', 'Inglés', 'yes'],
+                    ['597038', 'Alemán', 'yes'], ['598002', 'Alemán', 'no'],
+                    ['590001', '', 'pending'], ['', 'Inglés', 'pending'], ['other', 'Inglés', 'no']
+                ]) {
+                    const bilingual = { enabled: true, specialty, language, certificate: 'eoi-B2' };
+                    assert(api.getBilingualResult(fresh({ bilingual })).status === expected, `${specialty}/${language} incorrecto`);
+                }
+                const practice = fresh({
+                    bilingual: { enabled: true, specialty: '590001', language: 'Inglés', certificate: 'fce' },
+                    seniorityWizard: { status: 'practice' }
+                });
+                assert(api.getBilingualResult(practice).status === 'yes', 'La convocatoria permite solicitar puestos bilingues durante practicas');
+                assert(api.getBilingualResult(practice).message.includes('supeditada a que superes la fase de prácticas'), 'No advierte que la adjudicacion depende de superar practicas');
+                api.setState(practice);
+                assert(parsed(api.renderSummary()).textContent.includes('supeditada a que superes la fase de prácticas'), 'El resumen omite la condicion de practicas');
+                api.setState(fresh());
+            });
+            await test('Bilingues: fechas antiguas y requisitos de las certificaciones', () => {
+                const base = { enabled: true, specialty: '590001', language: 'Inglés' };
+                for (const [certificate, issuedDate, expected] of [
+                    ['aptis-old-b2', '', 'pending'], ['aptis-old-b2', '2024-08-31', 'yes'],
+                    ['aptis-old-b2', '2024-09-01', 'no'], ['aptis-old-c1', '2024-02-30', 'pending'],
+                    ['pearson-old-b2', '2023-03-31', 'yes'], ['pearson-old-c1', '2023-04-01', 'no']
+                ]) {
+                    assert(api.getBilingualResult(fresh({ bilingual: { ...base, certificate, issuedDate } })).status === expected, `Fecha ${certificate}/${issuedDate}`);
+                }
+                for (const certificate of ['aptis-esol-b2', 'languagecert-communicator', 'toeic-c1', 'degree']) {
+                    assert(api.getBilingualResult(fresh({ bilingual: { ...base, certificate } })).status === 'pending', `Falta confirmar ${certificate}`);
+                    const s = fresh({ bilingual: { ...base, certificate, conditionsConfirmed: true } });
+                    assert(api.getBilingualResult(s).status === 'yes', `No admite ${certificate}`);
+                    near(api.Calculators.total(s), 0);
+                }
+            });
+            await test('Fecha bilingue escrita y calendario sincronizados sin conservar una fecha obsoleta', () => {
+                api.setState(fresh());
+                app.switchTab(3);
+                api.setBilingualAnswer('enabled', true);
+                api.setBilingualAnswer('specialty', '590001');
+                api.setBilingualAnswer('language', 'Inglés');
+                api.setBilingualAnswer('certificateLevel', 'B2');
+                api.setBilingualAnswer('certificate', 'aptis-old-b2');
+                const inputDate = value => {
+                    const input = app.document.getElementById('bilingual-issued-date-text');
+                    input.focus();
+                    input.value = value;
+                    input.dispatchEvent(new app.Event('input', { bubbles: true }));
+                };
+                for (const [value, displayed, iso, status] of [
+                    ['310819', '31/08/19', '', 'pending'],
+                    ['3108199', '31/08/199', '', 'pending'],
+                    ['31081990', '31/08/1990', '1990-08-31', 'yes'],
+                    ['3108199', '31/08/199', '', 'pending'],
+                    ['31022024', '31/02/2024', '', 'pending'],
+                    ['01092024', '01/09/2024', '2024-09-01', 'no'],
+                    ['31082024', '31/08/2024', '2024-08-31', 'yes']
+                ]) {
+                    inputDate(value);
+                    const field = app.document.getElementById('bilingual-issued-date-text');
+                    assert(field.value === displayed && app.document.activeElement === field, `Pierde la fecha o el foco: ${value}`);
+                    assert(api.getState().bilingual.issuedDate === iso, `Fecha ISO incorrecta: ${value}`);
+                    assert(api.getBilingualResult(api.getState()).status === status, `Resultado incorrecto: ${value}`);
+                    assert(app.document.getElementById('bilingual-issued-date').value === iso, 'Calendario no sincronizado');
+                    assert(field.hasAttribute('aria-invalid') === Boolean(displayed && !iso), 'Validacion visual incorrecta');
+                }
+                app.switchTab(5);
+                assert(app.document.getElementById('bilingual-issued-date-text').value === '31/08/2024', 'No comparte fecha entre apartados');
+                const picker = app.document.getElementById('bilingual-issued-date');
+                picker.value = '2024-09-01';
+                picker.dispatchEvent(new app.Event('change', { bubbles: true }));
+                assert(app.document.getElementById('bilingual-issued-date-text').value === '01/09/2024', 'Calendario no actualiza texto');
+                assert(api.getBilingualResult(api.getState()).status === 'no', 'Calendario no actualiza resultado');
+                api.setBilingualAnswer('certificate', 'pearson-old-b2');
+                assert(!app.document.getElementById('bilingual-issued-date-text').value, 'Conserva fecha al cambiar titulo');
+                inputDate('01010001');
+                assert(api.getState().bilingual.issuedDate === '0001-01-01', 'No admite años validos anteriores a 100');
+                assert(api.getBilingualResult(api.getState()).status === 'yes', 'Rechaza año antiguo valido');
+                inputDate('');
+                assert(api.getBilingualResult(api.getState()).status === 'pending', 'No limpia la fecha');
+            });
+            await test('Bilingues: cajas sincronizadas, resultado en resumen y actualizacion de EOI', () => {
+                api.setState(fresh());
+                app.switchTab(3);
+                assert(!app.document.querySelector('[data-bilingual-result]'), 'Resultado sin activar');
+                api.setBilingualAnswer('enabled', true);
+                api.setBilingualAnswer('specialty', '590001');
+                api.setBilingualAnswer('language', 'Inglés');
+                api.addIdiomaForOrigin('EOI');
+                api.updateIdioma(0, 'idioma', 'Inglés');
+                api.updateIdioma(0, 'nivel', 'B2');
+                assert(app.document.querySelector('[data-bilingual-result="yes"]'), 'El nivel EOI no actualiza el resultado');
+                app.switchTab(5);
+                assert(app.document.querySelector('#bilingual-enabled').checked, '5.5 no comparte la casilla');
+                assert(app.document.querySelector('#bilingual-specialty').value === '590001', '5.5 no comparte la especialidad');
+                assert(parsed(api.renderSummary()).querySelector('[data-bilingual-result="yes"]'), 'Falta el resultado final');
+                api.updateIdioma(0, 'nivel', 'B1');
+                assert(app.document.querySelector('[data-bilingual-result="pending"]'), 'Resultado obsoleto al bajar el nivel');
+                api.setBilingualAnswer('certificate', 'aptis-esol-b2');
+                api.setBilingualAnswer('conditionsConfirmed', true);
+                assert(app.document.querySelector('[data-bilingual-result="yes"]'), 'Aptis confirmado no habilita');
+                api.setBilingualAnswer('language', 'Francés');
+                assert(!api.getState().bilingual.conditionsConfirmed && !api.getState().bilingual.certificate, 'Reutiliza acreditacion de otro idioma');
+                api.setBilingualAnswer('enabled', false);
+                assert(!parsed(api.renderSummary()).querySelector('[data-bilingual-result]'), 'Resultado persiste al desactivar');
+            });
+            await test('Bilingues: indicacion de presentacion enlazada con el titulo elegido', () => {
+                for (const [certificate, label] of [['fce', 'First Certificate in English'], ['cae', 'Certificate in Advanced English']]) {
+                    api.setState(fresh({ bilingual: { enabled: true, specialty: '590001', language: 'Inglés', certificate } }));
+                    for (const render of [api.renderSection3, api.renderSection5]) {
+                        const result = parsed(render()).querySelector('[data-bilingual-result="yes"]');
+                        const link = result.querySelector('a[href="https://educaweb.juntadeandalucia.es/public/?x=FA9EDDF6"]');
+                        assert(link && link.textContent === 'finalices tu instancia', 'Falta enlace de presentacion');
+                        assert(link.target === '_blank' && link.rel.includes('noopener') && link.rel.includes('noreferrer'), 'Enlace externo inseguro');
+                        assert(link.querySelector('svg[aria-hidden="true"]'), 'Falta flecha de enlace externo');
+                        assert(link.closest('p').querySelector('strong').textContent.includes(label), 'No utiliza el titulo seleccionado');
+                        assert(result.textContent.includes('aún no consta tu acreditación'), 'Falta condicion de acreditacion registrada');
+                        assert(!result.textContent.includes('Esto no garantiza'), 'Mantiene el texto sustituido');
+                    }
+                    const summary = parsed(api.renderSummary()).querySelector('[data-bilingual-result="yes"]');
+                    assert(summary.textContent.includes(`puestos bilingües de inglés gracias al título o certificado de Cambridge English — ${label}`), 'Resumen sin idioma o certificado dinamico');
+                    assert(!summary.textContent.includes('finalices tu instancia'), 'Resumen repite instrucciones de presentacion');
+                    assert(summary.textContent.includes('Comprobación orientativa'), 'Resumen pierde aviso orientativo');
+                }
+            });
+            await test('Bilingues: los meritos preseleccionan idioma y acortan las preguntas', () => {
+                api.setState(fresh({ idiomas: [{ idioma: 'Inglés', origen: 'EOI', nivel: 'B2' }] }));
+                app.switchTab(3);
+                api.setBilingualAnswer('enabled', true);
+                api.setBilingualAnswer('specialty', '590001');
+                assert(api.getState().bilingual.language === 'Inglés', 'No detecta el idioma EOI');
+                assert(api.getState().bilingual.certificate === 'eoi-B2', 'No detecta el nivel EOI');
+                assert(!app.document.querySelector('#bilingual-level'), 'Pregunta otra vez el nivel EOI');
+                api.updateIdioma(0, 'nivel', 'C1');
+                assert(api.getState().bilingual.certificate === 'eoi-C1', 'No actualiza al subir el nivel');
+                api.updateIdioma(0, 'nivel', 'B1');
+                assert(api.getBilingualResult(api.getState()).status === 'pending', 'Mantiene una habilitacion eliminada');
+                assert(app.document.querySelector('#bilingual-level'), 'No permite indicar otra acreditacion');
+
+                api.setState(fresh({ idiomas: [{ idioma: 'Inglés', origen: 'ACLES', nivel: 'B2', certificado: 'CertAcles B2' }] }));
+                api.setBilingualAnswer('enabled', true);
+                assert(!api.getState().bilingual.language, 'Acepta un certificado ACLES sin correspondencia bilingue');
+                const fce = api.ACLES_CERTIFICATES.Inglés.findIndex(([name]) => name === 'Cambridge First Certificate in English (FCE)');
+                api.updateIdioma(0, 'certificado', String(fce));
+                assert(api.getState().bilingual.language === 'Inglés' && api.getState().bilingual.certificate === 'fce', 'No detecta el certificado ACLES exacto');
+                assert(api.getState().idiomas.length === 1, 'Duplica un merito introducido');
+                app.removeIdioma(0);
+                assert(!api.getState().bilingual.certificate, 'Mantiene el certificado eliminado en 5.5');
+
+                api.setState(fresh({ idiomas: [
+                    { idioma: 'Inglés', origen: 'EOI', nivel: 'B2' },
+                    { idioma: 'Francés', origen: 'EOI', nivel: 'C1' }
+                ] }));
+                api.setBilingualAnswer('enabled', true);
+                assert(!api.getState().bilingual.language, 'Elige arbitrariamente entre varios idiomas');
+                api.setBilingualAnswer('language', 'Francés');
+                api.updateIdioma(0, 'nivel', 'C2');
+                assert(api.getState().bilingual.language === 'Francés', 'Cambia el idioma elegido al editar otro');
+            });
+            await test('Bilingues: autocompleta EOI sin sobrescribir filas manuales', () => {
+                const manual = { idioma: 'Francés', origen: 'EOI', nivel: 'B2' };
+                api.setState(fresh({
+                    idiomas: [manual],
+                    bilingual: { enabled: true, specialty: '590001', language: 'Inglés' }
+                }));
+                app.switchTab(5);
+                api.setBilingualAnswer('certificate', 'eoi-B2');
+                let s = api.getState();
+                assert(s.idiomas.length === 2 && s.idiomas[0] === manual, 'Modifica un merito manual');
+                assert(s.lang33Mode === 'eoi' && s.idiomas[1].fromBilingual, 'No activa y completa 3.3');
+                near(api.Calculators.calc33(s), 4);
+                assert(app.document.querySelector('[data-bilingual-autofill]'), 'Autocompleta sin avisar');
+                assert(app.document.querySelector('#bilingual-certificate'), 'La deteccion de su propia fila oculta los controles');
+                api.setBilingualAnswer('certificate', 'eoi-C1');
+                s = api.getState();
+                assert(s.idiomas.length === 2 && s.idiomas[1].nivel === 'C1', 'Duplica la fila automatica al corregir nivel');
+                near(api.Calculators.calc33(s), 5);
+                api.updateIdioma(1, 'nivel', 'B1');
+                assert(!s.idiomas[1].fromBilingual, 'No conserva como manual una fila corregida');
+                assert(api.getBilingualResult(s).status === 'pending', 'No sincroniza la correccion manual a B1');
+                api.setBilingualAnswer('certificate', 'eoi-C2');
+                assert(api.getState().idiomas.includes(manual) && api.getState().idiomas.some(item => item.nivel === 'B1'), 'Sobrescribe datos corregidos manualmente');
+                assert(api.getState().idiomas.filter(item => item.fromBilingual).length === 1, 'Crea varias filas automaticas');
+                app.removeIdioma(api.getState().idiomas.findIndex(item => item.fromBilingual));
+                assert(api.getBilingualResult(api.getState()).status === 'pending', 'Mantiene una acreditacion automatica borrada');
+            });
+            await test('Bilingues: ACLES solo se autocompleta por coincidencia exacta y tras confirmar', () => {
+                api.setState(fresh({ bilingual: { enabled: true, specialty: '590001', language: 'Inglés' } }));
+                app.switchTab(3);
+                api.addIdiomaForOrigin('ACLES');
+                api.setBilingualAnswer('certificate', 'fce');
+                assert(api.getState().idiomas.length === 1, 'No reutiliza una fila vacia');
+                assert(api.getState().idiomas[0].certificado === 'Cambridge First Certificate in English (FCE)', 'Certificado 5.5 incorrecto');
+                assert(api.getState().lang55Mode === 'other', 'No activa 5.5');
+                near(api.Calculators.calc55(api.getState()), 2);
+                api.setBilingualAnswer('certificateLevel', 'C1');
+                near(api.Calculators.calc55(api.getState()), 0);
+                api.setBilingualAnswer('certificate', 'cae');
+                near(api.Calculators.calc55(api.getState()), 3);
+                api.setBilingualAnswer('certificate', 'aptis-esol-c1');
+                api.setBilingualAnswer('conditionsConfirmed', true);
+                assert(api.getBilingualResult(api.getState()).status === 'yes', 'Aptis pierde la validez bilingue');
+                near(api.Calculators.calc55(api.getState()), 0);
+                api.setBilingualAnswer('certificate', 'languagecert-communicator');
+                near(api.Calculators.calc55(api.getState()), 0);
+                api.setBilingualAnswer('conditionsConfirmed', true);
+                near(api.Calculators.calc55(api.getState()), 2);
+                api.setBilingualAnswer('certificate', 'toefl-c1');
+                api.setBilingualAnswer('conditionsConfirmed', true);
+                near(api.Calculators.calc55(api.getState()), 0);
+                assert(!api.getState().idiomas.length, 'Inventa un tramo ACLES para una equivalencia ambigua');
+                api.setBilingualAnswer('certificate', 'degree');
+                api.setBilingualAnswer('conditionsConfirmed', true);
+                near(api.Calculators.total(api.getState()), 0);
+            });
+            await test('Bilingues: certificados con condiciones se preseleccionan sin duplicar puntos', () => {
+                const manual = { idioma: 'Inglés', origen: 'ACLES', nivel: 'B2', nivelFiltro: 'B2', certificado: 'Trinity ISE II (B2)' };
+                api.setState(fresh({ idiomas: [manual] }));
+                app.switchTab(5);
+                api.setBilingualAnswer('enabled', true);
+                api.setBilingualAnswer('specialty', '590001');
+                assert(api.getState().bilingual.certificate === 'ise-II', 'No preselecciona el certificado condicionado');
+                assert(app.document.querySelector('#bilingual-certificate').value === 'ise-II', 'No muestra la preseleccion');
+                assert(api.getBilingualResult(api.getState()).status === 'pending', 'Omite las condiciones de Trinity');
+                api.setBilingualAnswer('conditionsConfirmed', true);
+                assert(api.getBilingualResult(api.getState()).status === 'yes', 'No reconoce las condiciones confirmadas');
+                assert(api.getState().idiomas.length === 1 && api.getState().idiomas[0] === manual, 'Duplica o cambia un merito manual');
+                api.setBilingualAnswer('certificate', 'ise-II');
+                assert(api.getState().idiomas.length === 1 && !manual.fromBilingual, 'Convierte un merito manual en automatico');
+                api.setBilingualAnswer('conditionsConfirmed', true);
+                near(api.Calculators.calc55(api.getState()), 2);
+            });
+            await test('Bilingues: aviso rojo distingue acreditacion bilingue de merito ACLES', () => {
+                api.setState(fresh({ bilingual: { enabled: true, specialty: '590001', language: 'Inglés' } }));
+                app.switchTab(3);
+                api.setBilingualAnswer('certificate', 'aptis-esol-b2');
+                let warning = app.document.querySelector('[data-bilingual-merit-warning]');
+                assert(warning && warning.classList.contains('border-red-500') && warning.getAttribute('role') === 'alert', 'No muestra aviso rojo al seleccionar Aptis');
+                assert(warning.textContent.includes('no puntúa') && warning.textContent.includes('5.5'), 'No explica el alcance de la exclusion');
+                const link = warning.querySelector('a');
+                assert(link.textContent.includes('28/07/2025') && link.href.includes('Tablas_de_certificados_reconocidos_por_ACLES.pdf'), 'Fecha o tabla incorrecta');
+                assert(link.target === '_blank' && link.rel.includes('noopener') && link.querySelector('svg[aria-hidden="true"]'), 'Enlace sin proteccion o flecha');
+                api.setBilingualAnswer('conditionsConfirmed', true);
+                assert(api.getBilingualResult(api.getState()).status === 'yes' && app.document.querySelector('[data-bilingual-merit-warning]'), 'Confunde acceso bilingue con puntuacion');
+                near(api.Calculators.total(api.getState()), 0);
+                app.switchTab(5);
+                assert(app.document.querySelector('[data-bilingual-merit-warning]'), '5.5 no comparte el aviso');
+                for (const certificate of ['eoi-B2', 'fce', 'toefl-c1', 'pearson-b2']) {
+                    api.setBilingualAnswer('certificate', certificate);
+                    assert(!app.document.querySelector('[data-bilingual-merit-warning]'), `Declara no reconocido un certificado reconocido: ${certificate}`);
+                }
+                api.setBilingualAnswer('certificate', 'gese-8');
+                assert(app.document.querySelector('[data-bilingual-merit-warning]').textContent.includes('no puntúa'), 'No avisa sobre GESE');
+                api.setBilingualAnswer('certificate', 'degree');
+                warning = app.document.querySelector('[data-bilingual-merit-warning]');
+                assert(warning.textContent.includes('mérito académico') && !warning.textContent.includes('no puntúa como mérito de idiomas'), 'Excluye indebidamente otros meritos de una titulacion universitaria');
+                api.setBilingualAnswer('certificate', 'anglia-b2');
+                assert(app.document.querySelector('[data-bilingual-merit-warning]').textContent.includes('denominación exacta'), 'Trata una equivalencia pendiente como no reconocida');
+                api.setBilingualAnswer('language', 'Francés');
+                api.setBilingualAnswer('certificate', 'ds');
+                assert(!app.document.querySelector('[data-bilingual-merit-warning]'), 'Confunde diferencia de nivel con ausencia en ACLES');
+            });
+            await test('Bilingues: estado guardado y borrado sin modificar defaults', () => {
+                const key = app.eval('STORAGE_KEY');
+                const previous = app.localStorage.getItem(key);
+                try {
+                    api.setState(fresh());
+                    app.localStorage.setItem(key, JSON.stringify({ bilingual: { enabled: true, specialty: '597031', language: 'Francés', certificate: 'delf' } }));
+                    api.loadState();
+                    assert(api.getBilingualResult(api.getState()).status === 'yes', 'No recupera el resultado guardado');
+                    app.switchTab(3);
+                    assert(app.document.querySelector('#bilingual-level').value === 'B2', 'No recupera el nivel de un certificado guardado anteriormente');
+                    assert(api.getState().bilingual.conditionsConfirmed === false, 'No migra defaults');
+                    app.confirmResetAll();
+                    assert(!api.getState().bilingual.enabled && !api.INITIAL_STATE.bilingual.enabled, 'El borrado conserva respuestas');
+                    api.setBilingualAnswer('enabled', true);
+                    assert(!api.INITIAL_STATE.bilingual.enabled, 'Las respuestas mutan el estado inicial');
+                    app.confirmResetAll();
+                } finally {
+                    if (previous === null) app.localStorage.removeItem(key);
+                    else app.localStorage.setItem(key, previous);
+                }
+            });
+            await test('Bilingues: nivel intermedio filtra certificados y reinicia requisitos', () => {
+                api.setState(fresh());
+                app.switchTab(3);
+                api.setBilingualAnswer('enabled', true);
+                api.setBilingualAnswer('specialty', '590001');
+                api.setBilingualAnswer('language', 'Inglés');
+                assert(app.document.querySelector('#bilingual-level'), 'Falta el nivel intermedio');
+                assert(!app.document.querySelector('#bilingual-certificate'), 'Muestra titulos antes de elegir nivel');
+                for (const [language, level, included, excluded] of [
+                    ['Inglés', 'B2', 'fce', 'cae'],
+                    ['Inglés', 'C1', 'cae', 'cpe'],
+                    ['Inglés', 'C2', 'cpe', 'fce'],
+                    ['Francés', 'B2', 'delf', 'dalf-c1'],
+                    ['Francés', 'C1', 'dalf-c1', 'dalf-c2'],
+                    ['Alemán', 'C1', 'goethe-c1', 'goethe-b2']
+                ]) {
+                    api.setBilingualAnswer('language', language);
+                    api.setBilingualAnswer('certificateLevel', level);
+                    const select = app.document.querySelector('#bilingual-certificate');
+                    assert(select.querySelector(`option[value="${included}"]`), `Falta certificado de ${language}/${level}`);
+                    assert(!select.querySelector(`option[value="${excluded}"]`), `Ofrece otro nivel en ${language}/${level}`);
+                    api.setBilingualAnswer('certificate', included);
+                    assert(api.getBilingualResult(api.getState()).status === 'yes', 'Filtro altera la habilitacion');
+                }
+                api.setBilingualAnswer('language', 'Inglés');
+                api.setBilingualAnswer('certificateLevel', 'B2');
+                api.setBilingualAnswer('certificate', 'aptis-esol-b2');
+                api.setBilingualAnswer('conditionsConfirmed', true);
+                api.setBilingualAnswer('certificateLevel', 'C1');
+                assert(!api.getState().bilingual.certificate && !api.getState().bilingual.conditionsConfirmed, 'Mantiene la acreditacion del nivel anterior');
+                assert(api.getBilingualResult(api.getState()).status === 'pending', 'Mantiene el si del nivel anterior');
+                api.setBilingualAnswer('certificateLevel', 'other');
+                assert(app.document.querySelector('#bilingual-certificate option[value="degree"]'), 'Excluye titulaciones sin nivel MCER');
+                assert(!app.document.querySelector('#bilingual-certificate option[value="fce"]'), 'Mezcla certificados de nivel con titulaciones');
+                api.setBilingualAnswer('certificateLevel', 'none');
+                assert(api.getBilingualResult(api.getState()).status === 'no', 'B1 o ausencia no produce resultado negativo');
+                assert(!app.document.querySelector('#bilingual-certificate'), 'Ofrece titulos tras indicar que no tiene acreditacion');
+            });
+            await test('Los desplegables bilingues no reciben foco de nuevo al seleccionar', () => {
+                api.setState(fresh());
+                app.switchTab(3);
+                api.setBilingualAnswer('enabled', true);
+                const nativeFocus = app.HTMLSelectElement.prototype.focus;
+                let refocusCount = 0;
+                app.HTMLSelectElement.prototype.focus = function (...args) {
+                    refocusCount++;
+                    return nativeFocus.apply(this, args);
+                };
+                try {
+                    for (const [id, value] of [
+                        ['bilingual-specialty', '590007'],
+                        ['bilingual-language', 'Inglés'],
+                        ['bilingual-level', 'B2'],
+                        ['bilingual-certificate', 'fce']
+                    ]) {
+                        const select = app.document.getElementById(id);
+                        nativeFocus.call(select);
+                        select.value = value;
+                        select.dispatchEvent(new app.Event('change', { bubbles: true }));
+                        assert(refocusCount === 0, `Reabre el desplegable ${id} al restaurar el foco`);
+                        assert(app.document.getElementById(id).value === value, `Pierde la seleccion ${id}`);
+                    }
+                    near(api.Calculators.calc55(api.getState()), 2);
+                    assert(api.getBilingualResult(api.getState()).status === 'yes', 'El cierre altera la comprobacion');
+                    const checkbox = app.document.getElementById('bilingual-enabled');
+                    checkbox.focus();
+                    checkbox.checked = false;
+                    checkbox.dispatchEvent(new app.Event('change', { bubbles: true }));
+                    assert(app.document.activeElement.id === 'bilingual-enabled', 'Pierde el foco de las casillas');
+                } finally {
+                    app.HTMLSelectElement.prototype.focus = nativeFocus;
+                }
+            });
+            await test('Certificados bilingues y ACLES ordenados alfabeticamente sin cambiar sus valores', () => {
+                const collator = new Intl.Collator('es', { sensitivity: 'base', numeric: true });
+                const assertOrdered = select => {
+                    const names = [...select.options].filter(option => option.value && option.value !== 'none').map(option => option.textContent);
+                    assert(names.every((name, index) => index === 0 || collator.compare(names[index - 1], name) <= 0), 'Certificados fuera de orden alfabetico');
+                };
+                for (const language of ['Inglés', 'Francés', 'Alemán']) {
+                    for (const level of ['B2', 'C1', 'C2']) {
+                        api.setState(fresh({
+                            lang55Mode: 'other',
+                            idiomas: [{ idioma: language, origen: 'ACLES', nivel: '', nivelFiltro: level, certificado: '' }],
+                            bilingual: { enabled: true, specialty: '590001', language, certificateLevel: level }
+                        }));
+                        app.switchTab(5);
+                        assertOrdered(app.document.querySelector('[aria-label="Certificado ACLES reconocido"]'));
+                        assertOrdered(app.document.querySelector('#bilingual-certificate'));
+                    }
+                }
+                api.setState(fresh({
+                    lang55Mode: 'other',
+                    idiomas: [{ idioma: 'Inglés', origen: 'ACLES', nivel: 'B2', nivelFiltro: 'B2', certificado: 'Cambridge First Certificate in English (FCE)' }]
+                }));
+                app.switchTab(5);
+                const select = app.document.querySelector('[aria-label="Certificado ACLES reconocido"]');
+                assert(select.options[1].textContent.startsWith('ACLES — CertAcles'), 'No ordena por la entidad y el nombre visibles');
+                assert(select.selectedOptions[0].textContent.includes('First Certificate'), 'La reordenacion cambia el certificado seleccionado');
+                api.updateIdioma(0, 'certificado', select.value);
+                assert(api.getState().idiomas[0].certificado === 'Cambridge First Certificate in English (FCE)', 'El indice ordenado selecciona otro certificado');
+                near(api.Calculators.calc55(api.getState()), 2);
+            });
+            await test('Catalogo ACLES de julio de 2025: columnas y puntuaciones corregidas', () => {
+                const cases = [
+                    ['Francés', 'Alliance Française — Diplôme de Langue Française (DLF)', 'B2', 2],
+                    ['Francés', 'Alliance Française — Diplôme Supérieur d’Études Françaises Modernes (DS)', 'C1', 3],
+                    ['Francés', 'Alliance Française — Diplôme de Hautes Études Françaises (DHEF)', 'C2', 4],
+                    ['Alemán', 'TestDaF TDN 3', 'B2', 2], ['Alemán', 'TestDaF TDN 5', 'C1', 3],
+                    ['Inglés', 'Pearson English International Certificate (PEIC) — ESOL Entry 3', 'B1', 1],
+                    ['Inglés', 'Pearson English International Certificate (PEIC) — ESOL Level 1', 'B2', 2],
+                    ['Inglés', 'Pearson English International Certificate (PEIC) — ESOL Level 2', 'C1', 3],
+                    ['Inglés', 'Pearson English International Certificate (PEIC) — ESOL Level 3', 'C2', 4],
+                    ['Inglés', 'Oxford Test of English 51–80', 'A2', 0],
+                    ['Inglés', 'Oxford Test of English 81–110', 'B1', 1],
+                    ['Inglés', 'Oxford Test of English 111–140', 'B2', 2],
+                    ['Inglés', 'Oxford Test of English Advanced C1', 'C1', 3],
+                    ['Inglés', 'Anglia Intermediate Business English', 'B1', 1],
+                    ['Inglés', 'Anglia Advanced / Advanced in Business English', 'B2', 2],
+                    ['Inglés', 'Anglia Accept Proficiency', 'C1', 3],
+                    ['Inglés', 'Anglia Masters Proficiency in Business English', 'C2', 4],
+                    ['Inglés', 'LRN ESOL Entry 3', 'B1', 1], ['Inglés', 'LRN ESOL Level 1', 'B2', 2],
+                    ['Inglés', 'LRN ESOL Level 2', 'C1', 3], ['Inglés', 'LRN ESOL Level 3', 'C2', 4],
+                    ['Italiano', 'CIC A', 'C1', 3], ['Italiano', 'ELE.IT', 'B1', 1], ['Italiano', 'IT', 'C2', 4],
+                    ['Chino', 'CertAcles C2', 'C2', 4], ['Inglés', 'UNICERT Level 2', 'B2', 2],
+                    ['Inglés', 'Examen Multinivel de Inglés UAB C1', 'C1', 3],
+                    ['Francés', 'Alliance Française — Certificat d’Études en Français Pratique 2 (CEFP 2)', 'B1', 1]
+                ];
+                for (const [idioma, certificado, nivel, points] of cases) {
+                    assert(api.ACLES_CERTIFICATES[idioma].some(([name, level]) => name === certificado && level === nivel), `Columna incorrecta: ${certificado}`);
+                    api.setState(fresh({ idiomas: [{ idioma, certificado, nivel, origen: 'ACLES' }] }));
+                    near(api.Calculators.calc55(api.getState()), points);
+                }
+                assert(!api.ACLES_CERTIFICATES.Inglés.some(([name]) => name === 'TOEIC (4 destrezas), nivel C2'), 'Ofrece TOEIC C2 no reconocido');
+                assert(!api.ACLES_CERTIFICATES.Inglés.some(([name]) => name === 'Examen Multinivel de Inglés UAB C2'), 'Extiende el examen UAB a la columna C2 vacia');
+            });
+            await test('DHEF, DS, DLF y Pearson conectan meritos y bilingues con el nivel correcto', () => {
+                for (const [language, id, name, level, points] of [
+                    ['Francés', 'dl', 'Alliance Française — Diplôme de Langue Française (DLF)', 'B2', 2],
+                    ['Francés', 'ds', 'Alliance Française — Diplôme Supérieur d’Études Françaises Modernes (DS)', 'C1', 3],
+                    ['Francés', 'dhef', 'Alliance Française — Diplôme de Hautes Études Françaises (DHEF)', 'C2', 4],
+                    ['Inglés', 'pearson-b2', 'Pearson English International Certificate (PEIC) — ESOL Level 1', 'B2', 2],
+                    ['Inglés', 'pearson-c1', 'Pearson English International Certificate (PEIC) — ESOL Level 2', 'C1', 3],
+                    ['Inglés', 'pearson-c2', 'Pearson English International Certificate (PEIC) — ESOL Level 3', 'C2', 4],
+                    ['Alemán', 'testdaf-c1', 'TestDaF TDN 5', 'C1', 3],
+                    ['Alemán', 'dsd-c1', 'Deutsches Sprachdiplom DSD II', 'C1', 3]
+                ]) {
+                    api.setState(fresh());
+                    app.switchTab(5);
+                    api.setBilingualAnswer('enabled', true);
+                    api.setBilingualAnswer('specialty', '590007');
+                    api.setBilingualAnswer('language', language);
+                    api.setBilingualAnswer('certificate', id);
+                    if (['testdaf-c1', 'dsd-c1'].includes(id)) {
+                        near(api.Calculators.calc55(api.getState()), 0);
+                        api.setBilingualAnswer('conditionsConfirmed', true);
+                    }
+                    assert(api.getState().idiomas.length === 1 && api.getState().idiomas[0].certificado === name, `No autocompleta ${id}`);
+                    assert(api.getState().idiomas[0].nivel === level, `Nivel autocompletado incorrecto: ${id}`);
+                    near(api.Calculators.calc55(api.getState()), points);
+                    assert(!app.document.querySelector('[data-bilingual-merit-warning]'), `Falso aviso de exclusion: ${id}`);
+                    api.setState(fresh({ idiomas: [{ idioma: language, origen: 'ACLES', nivel: level, certificado: name }] }));
+                    api.setBilingualAnswer('enabled', true);
+                    assert(api.getState().bilingual.language === language && api.getState().bilingual.certificate === id, `No reconoce el merito ${id}`);
+                    assert(api.getState().idiomas.length === 1, 'Duplica un merito manual');
+                }
+            });
+            await test('Migracion de niveles guardados, sin perder certificados ni adivinar Anglia', () => {
+                const key = app.eval('STORAGE_KEY');
+                const nativeGetItem = app.Storage.prototype.getItem;
+                let saved;
+                app.Storage.prototype.getItem = function (name) {
+                    return name === key ? JSON.stringify(saved) : nativeGetItem.call(this, name);
+                };
+                try {
+                    for (const [idioma, certificado, previousLevel, nivel, points] of [
+                        ['Francés', 'Alliance Française — Diplôme de Hautes Études Françaises (DHEF)', 'C1', 'C2', 4],
+                        ['Inglés', 'Pearson English International Certificate (PEIC) — ESOL Level 1', 'B1', 'B2', 2],
+                        ['Alemán', 'TestDaF TDN 5', 'C2', 'C1', 3],
+                        ['Italiano', 'CIC A', 'B2', 'C1', 3],
+                        ['Inglés', 'Oxford Test of English 51–80', 'B1', 'A2', 0]
+                    ]) {
+                        saved = fresh({ lang55Mode: 'other', idiomas: [{ idioma, origen: 'ACLES', certificado, nivel: previousLevel, nivelFiltro: previousLevel }] });
+                        api.loadState();
+                        const row = api.getState().idiomas[0];
+                        assert(row.certificado === certificado && row.nivel === nivel, `Pierde la seleccion guardada: ${certificado}`);
+                        assert(row.nivelFiltro === (nivel === 'A2' ? '' : nivel), 'Filtro guardado incoherente');
+                        near(api.Calculators.calc55(api.getState()), points);
+                        assert(parsed(api.renderSection5()).querySelector('[data-acles-revision]'), 'Corrige puntos sin avisar');
+                        assert(parsed(api.renderSummary()).querySelector('[data-acles-revision]'), 'Oculta la revision en resumen');
+                        saved = api.getState();
+                        api.loadState();
+                        near(api.Calculators.calc55(api.getState()), points);
+                    }
+                    saved = fresh({ idiomas: [{ idioma: 'Alemán', origen: 'ACLES', certificado: 'Deutsches Sprachdiplom DSD II', nivel: 'C1', nivelFiltro: 'C1' }] });
+                    api.loadState();
+                    assert(api.getState().idiomas[0].nivel === 'C1', 'Confunde DSD II C1 con la fila B2 homonima');
+                    near(api.Calculators.calc55(api.getState()), 3);
+                    for (const certificado of ['Anglia Accept Proficiency / Masters Proficiency in Business English', 'TOEIC (4 destrezas), nivel C2']) {
+                        saved = fresh({ lang55Mode: 'other', idiomas: [{ idioma: 'Inglés', origen: 'ACLES', certificado, nivel: 'C2', nivelFiltro: 'C2' }] });
+                        api.loadState();
+                        assert(api.getState().idiomas.length === 1 && !api.getState().idiomas[0].certificado, 'Elimina la fila o inventa un titulo');
+                        near(api.Calculators.calc55(api.getState()), 0);
+                        assert(parsed(api.renderSection5()).querySelector('[data-acles-revision]'), 'No pide revisar la seleccion antigua');
+                        api.updateIdioma(0, 'nivelFiltro', 'C1');
+                        assert(parsed(api.renderSection5()).querySelector('[data-acles-revision]'), 'Oculta el aviso antes de elegir un certificado');
+                        const index = api.ACLES_CERTIFICATES.Inglés.findIndex(([name]) => name === 'Cambridge Certificate in Advanced English (CAE)');
+                        api.updateIdioma(0, 'certificado', String(index));
+                        near(api.Calculators.calc55(api.getState()), 3);
+                        assert(!parsed(api.renderSection5()).querySelector('[data-acles-revision]'), 'Mantiene un aviso ya resuelto');
+                    }
+                } finally {
+                    app.Storage.prototype.getItem = nativeGetItem;
+                }
+            });
+            await test('Nombres uniformes en ACLES, bilingues y PDF sin duplicar niveles', () => {
+                const name = 'Alliance Française — Diplôme de Hautes Études Françaises (DHEF)';
+                api.setState(fresh({
+                    lang55Mode: 'other',
+                    idiomas: [{ idioma: 'Francés', origen: 'ACLES', nivel: 'C2', nivelFiltro: 'C2', certificado: name }],
+                    bilingual: { enabled: true, specialty: '590007', language: 'Francés', certificate: 'dhef' }
+                }));
+                app.switchTab(5);
+                const selected = app.document.querySelector('[aria-label="Certificado ACLES reconocido"]').selectedOptions[0];
+                assert(selected.textContent === `${name} — C2 (4 ptos.)`, 'Nombre, entidad, nivel o puntos incorrectos');
+                assert(parsed(api.renderSummary()).textContent.includes(`gracias al título o certificado de ${name} — C2!`), 'Resumen utiliza otra denominacion');
+                assert(parsed(api.renderBreakdown()).textContent.includes(`${name} — C2`), 'PDF mantiene la denominacion antigua');
+                api.setState(fresh({ lang55Mode: 'other', idiomas: [{ idioma: 'Inglés', origen: 'ACLES', nivelFiltro: 'B1', certificado: 'CertAcles B1', nivel: 'B1' }] }));
+                app.switchTab(5);
+                assert(app.document.querySelector('[aria-label="Certificado ACLES reconocido"]').selectedOptions[0].textContent === 'ACLES — CertAcles — B1 (1 pto.)', 'Duplica nivel o pluraliza un punto');
+                const previousWidth = frame.style.width;
+                try {
+                    api.setState(fresh({ lang55Mode: 'other', idiomas: [{ idioma: 'Inglés', origen: 'ACLES', nivelFiltro: 'C2', nivel: 'C2', certificado: 'Pearson English International Certificate (PEIC) — ESOL Level 3' }] }));
+                    for (const width of [320, 375, 430]) {
+                        frame.style.width = `${width}px`;
+                        app.switchTab(5);
+                        const row = app.document.querySelector('[aria-label="Certificado ACLES reconocido"]').closest('.grid');
+                        assert(row.scrollWidth <= row.clientWidth, `Nombre largo desborda a ${width}px`);
+                    }
+                } finally {
+                    frame.style.width = previousWidth;
+                }
+            });
+            await test('Bilingues: formulario y resultado caben en movil', () => {
+                const previousWidth = frame.style.width;
+                try {
+                    api.setState(fresh({ bilingual: { enabled: true, specialty: '590001', language: 'Inglés', certificate: 'degree', conditionsConfirmed: true } }));
+                    for (const width of [320, 375, 430]) {
+                        frame.style.width = `${width}px`;
+                        app.switchTab(3);
+                        const box = app.document.querySelector('#bilingual-checker');
+                        assert(box.scrollWidth <= box.clientWidth, `Formulario desborda a ${width}px`);
+                        app.switchTab(8);
+                        const result = app.document.querySelector('[data-bilingual-result]');
+                        assert(result.scrollWidth <= result.clientWidth, `Resultado desborda a ${width}px`);
+                    }
+                } finally {
+                    frame.style.width = previousWidth;
+                }
+            });
+            await test('Aviso de Religion distingue contrato laboral de servicios funcionariales', () => {
+                api.setState(fresh());
+                const section = parsed(api.renderSection1());
+                const notice = section.querySelector('[role="note"]');
+                assert(notice.textContent.includes('contrato laboral') && notice.textContent.includes('otros periodos'), 'Exclusion excesiva o no explicada');
+                assert(notice.querySelector('a[href*="BOE-A-2007-11450"]') && notice.querySelector('a[href$="#page=26"]'), 'Faltan fuentes oficiales');
+                assert(!section.textContent.includes('Matemáticas, Religión'), 'Mantiene el ejemplo incorrecto');
+                assert(app.document.querySelector('#wizard-body-start-text').closest('[data-wizard-step]').textContent.includes('contratos laborales'), 'Cuestionario contradictorio');
+            });
+            await test('Puestos: nueva pestaña antes del resumen, recomendaciones y sin afectar baremo', () => {
+                assert(api.Tabs.findIndex(tab => tab.id === 7 && tab.label === 'Puestos') < api.Tabs.findIndex(tab => tab.id === 8 && tab.label === 'Resumen'), 'Puestos no aparece antes del resumen');
+                const initialTotal = api.Calculators.total(fresh());
+                api.setState(fresh({ puestos: { ...api.INITIAL_STATE.puestos, cuerpo: 'secundaria', especialidades: ['002', '007', '018'], eoeSecundaria: true } }));
+                app.switchTab(7);
+                const section = parsed(api.renderPositionsSection());
+                const text = section.textContent;
+                const bodies = [...section.querySelectorAll('#puestos-cuerpo option')].map(option => option.textContent.trim());
+                for (const label of [
+                    'Profesores/as de Enseñanza Secundaria y Catedráticos/as (590/511)',
+                    'Profesores/as de Escuelas Oficiales de Idiomas (EOI) y Catedráticos/as (592/512)',
+                    'Profesores/as de Música y Artes Escénicas y Catedráticos/as (594/593)',
+                    'Maestros/as de Taller, Profesores/as y Catedráticos/as de Artes Plásticas y Diseño (596/595/513)'
+                ]) assert(bodies.includes(label), `Falta o está desordenado el cuerpo: ${label}`);
+                assert(text.includes('Cultura Clásica (código 803)'), 'No identifica el acceso de Latín/Griego');
+                const finalSummary = section.querySelector('#puestos-final-summary').parentElement;
+                assert(finalSummary.textContent.includes('Puestos ordinarios de tus especialidades:'), 'No conserva las especialidades en el resultado final');
+                assert(finalSummary.textContent.includes('Apoyo al área sociolingüística / de Lengua y Ciencias Sociales (058).'), 'No identifica apoyo 058 en el resultado final');
+                assert(finalSummary.textContent.includes('Apoyo al área científica o tecnológica (059).'), 'No identifica apoyo 059 en el resultado final');
+                assert(!text.includes('Puestos de las especialidades de las que eres titular.') && !text.includes('Por las especialidades habilitantes seleccionadas.'), 'Repite los resultados antes de las especialidades');
+                assert(!text.includes('Los puestos voluntarios deben solicitarse expresamente.'), 'Mantiene el aviso redundante de puestos voluntarios');
+                assert(text.includes('Orientación Educativa en EOE') && text.includes('Has indicado que cumples la experiencia requerida'), 'No comprueba requisitos de EOE');
+                assert(text.includes('Colocación de efectivos') && text.includes('comisiones de servicio'), 'No separa otros procedimientos');
+                assert(text.includes('El comprobador de 3.3 y 5.5 se comparte aquí'), 'No explica la vinculación bilingüe');
+                near(api.Calculators.total(api.getState()), initialTotal);
+                api.setState(fresh({ puestos: { ...api.INITIAL_STATE.puestos, cuerpo: 'maestros', especialidades: ['032', '037', '038'], maestrosEducacionPermanente: true, maestrosEoe: true } }));
+                const maestros = parsed(api.renderPositionsSection()).textContent;
+                assert(maestros.includes('Colegios Públicos Rurales (CPR)') && maestros.includes('Los puestos de Primaria no son itinerantes'), 'No explica CPR e itinerancia');
+                assert(maestros.includes('Puestos de Pedagogía Terapéutica en Educación Secundaria (060)') === false, 'Ofrece PT secundaria sin ser titular');
+                assert(maestros.includes('Puestos de Audición y Lenguaje en Educación Secundaria (061)'), 'No detecta AL secundaria');
+                assert(maestros.includes('Educación Permanente y centros penitenciarios') && maestros.includes('Equipos de Orientación Educativa (EOE)'), 'No detecta puestos con requisito de antiguedad');
+                api.setState(fresh({ puestos: { ...api.INITIAL_STATE.puestos, cuerpo: 'maestros', especialidades: ['036', '034'] } }));
+                assert(parsed(api.renderPositionsSection()).textContent.includes('Puestos de Pedagogía Terapéutica en Educación Secundaria (060)'), 'No detecta PT secundaria');
+                assert(!parsed(api.renderPositionsSection()).textContent.includes('Educación Permanente y centros penitenciarios'), 'Ofrece Educación Permanente sin Inglés ni Primaria');
+            });
+            await test('Puestos: una casilla bilingue por especialidad marcada, sin volver a elegirla', () => {
+                api.setState(fresh({ puestos: { ...api.INITIAL_STATE.puestos, cuerpo: 'secundaria', especialidades: ['001', '002', '005'] } }));
+                app.switchTab(7);
+                assert(!app.document.querySelector('#bilingual-specialty'), 'Pregunta otra vez la especialidad');
+                assert(app.document.querySelector('#puestos-bilingual-590001') && app.document.querySelector('#puestos-bilingual-590005'), 'Faltan casillas para las especialidades bilingues seleccionadas');
+                assert(!app.document.querySelector('#puestos-bilingual-590002'), 'Muestra una casilla para una especialidad no bilingue');
+                assert(!app.document.querySelector('#bilingual-language'), 'Pregunta el idioma antes de activar bilingue');
+                app.document.querySelector('#puestos-bilingual-590001').click();
+                assert(api.getState().bilingual.enabled && api.getState().bilingual.specialty === '590001', 'La casilla no selecciona bilingue y la especialidad compartida');
+                assert(app.document.querySelector('#bilingual-language'), 'No pasa a la pregunta de idioma');
+                assert([...app.document.querySelector('#bilingual-language').options].slice(1).map(option => option.textContent).join(',') === 'Alemán,Francés,Inglés', 'Orden de idiomas incorrecto');
+                app.document.querySelector('#puestos-bilingual-590005').click();
+                assert(api.getState().bilingual.specialty === '590005', 'No cambia la especialidad compartida');
+                assert(app.document.querySelector('#puestos-bilingual-590005').checked && !app.document.querySelector('#puestos-bilingual-590001').checked, 'Se pueden seleccionar varias especialidades a la vez');
+                api.setState(fresh({ puestos: { ...api.INITIAL_STATE.puestos, cuerpo: 'sectores', especialidades: ['001', '002', '006', '009'] } }));
+                assert(parsed(api.renderPositionsSection()).textContent.includes('Especialidades de Sectores Singulares de FP'), 'No ofrece especialidades de sectores singulares');
+                assert(parsed(api.renderPositionsSection()).querySelector('#puestos-bilingual-598001'), 'No genera la casilla bilingue de FP singular');
+            });
+            await test('Puestos bilingues: segundo idioma disponible, con comprobacion independiente', () => {
+                api.setState(fresh({
+                    puestos: { ...api.INITIAL_STATE.puestos, cuerpo: 'secundaria', especialidades: ['005'] },
+                    bilingual: { ...api.INITIAL_STATE.bilingual, enabled: true, specialty: '590005', language: 'Inglés', certificateLevel: 'B2', certificate: 'eoi-B2' }
+                }));
+                app.switchTab(7);
+                assert(app.document.querySelector('#puestos-bilingual-additional'), 'No ofrece otro puesto cuando la especialidad permite más idiomas');
+                assert(app.document.querySelector('#bilingual-checker').textContent.includes('Tengo otro puesto bilingüe que añadir'), 'No muestra el texto genérico con varios idiomas alternativos');
+                app.document.querySelector('#puestos-bilingual-additional').click();
+                let languageSelect = app.document.querySelector('#puesto-additional-language');
+                const languageOptions = [...languageSelect.options].map(option => option.value);
+                assert(languageOptions.includes('Francés') && languageOptions.includes('Alemán') && !languageOptions.includes('Inglés'), 'No filtra el idioma principal de las alternativas');
+                languageSelect.value = 'Francés';
+                languageSelect.dispatchEvent(new app.Event('change', { bubbles: true }));
+                const additionalLevel = app.document.querySelector('#puesto-additional-level');
+                additionalLevel.value = 'B2';
+                additionalLevel.dispatchEvent(new app.Event('change', { bubbles: true }));
+                const additionalCertificate = app.document.querySelector('#puesto-additional-certificate');
+                additionalCertificate.value = 'eoi-B2';
+                additionalCertificate.dispatchEvent(new app.Event('change', { bubbles: true }));
+                const summary = app.document.querySelector('#puestos-final-summary').parentElement.textContent;
+                assert(summary.includes('Geografía e Historia (Inglés)') && summary.includes('código técnico 11590005')
+                    && summary.includes('Geografía e Historia (Francés)') && summary.includes('código técnico 10590005')
+                    && summary.includes('CPE 2') && summary.includes('CPE 1'), 'No comprueba ni incluye ambos puestos con sus códigos y CPE');
+                api.setState(fresh({
+                    puestos: { ...api.INITIAL_STATE.puestos, cuerpo: 'secundaria', especialidades: ['105'] },
+                    bilingual: { ...api.INITIAL_STATE.bilingual, enabled: true, specialty: '590105', language: 'Inglés', certificate: 'eoi-B2', certificateLevel: 'B2' }
+                }));
+                let section = parsed(api.renderPositionsSection());
+                assert(section.textContent.includes('Tengo otro puesto bilingüe: Francés'), 'No nombra la única lengua alternativa');
+                api.setPuestoAdditionalBilingualAnswer('enabled', true);
+                assert(api.getState().bilingual.additionalPost.language === 'Francés' && !parsed(api.renderPositionsSection()).querySelector('#puesto-additional-language'), 'No selecciona automáticamente la única lengua alternativa');
+                api.setState(fresh({
+                    puestos: { ...api.INITIAL_STATE.puestos, cuerpo: 'secundaria', especialidades: ['061'] },
+                    bilingual: { ...api.INITIAL_STATE.bilingual, enabled: true, specialty: '590061', language: 'Inglés', certificate: 'eoi-B2', certificateLevel: 'B2' }
+                }));
+                assert(!parsed(api.renderPositionsSection()).querySelector('#puestos-bilingual-additional'), 'Ofrece un segundo idioma cuando no existe otra opción');
+            });
+            await test('Puestos bilingues: tercer idioma solo si la especialidad tiene tres', () => {
+                api.setState(fresh({
+                    puestos: { ...api.INITIAL_STATE.puestos, cuerpo: 'secundaria', especialidades: ['005'] },
+                    bilingual: { ...api.INITIAL_STATE.bilingual, enabled: true, specialty: '590005', language: 'Inglés', certificateLevel: 'B2', certificate: 'eoi-B2' }
+                }));
+                app.switchTab(7);
+                assert(!app.document.querySelector('#puestos-bilingual-third'), 'Ofrece el tercer puesto antes de elegir el segundo');
+                api.setPuestoAdditionalBilingualAnswer('enabled', true);
+                assert(api.getState().bilingual.additionalPost.enabled && !api.getState().bilingual.additionalPost.language, 'Activar el segundo puesto con varios idiomas no debe resetearlo');
+                api.setPuestoAdditionalBilingualAnswer('language', 'Francés');
+                api.setPuestoAdditionalBilingualAnswer('certificateLevel', 'B2');
+                api.setPuestoAdditionalBilingualAnswer('certificate', 'eoi-B2');
+                assert(app.document.querySelector('#bilingual-checker').textContent.includes('Tengo un tercer puesto bilingüe: Alemán'), 'No ofrece el tercer idioma restante');
+                app.document.querySelector('#puestos-bilingual-third').click();
+                assert(api.getState().bilingual.thirdPost.language === 'Alemán', 'No selecciona automáticamente el tercer idioma');
+                const thirdLevel = app.document.querySelector('#puesto-third-level');
+                thirdLevel.value = 'B2';
+                thirdLevel.dispatchEvent(new app.Event('change', { bubbles: true }));
+                const thirdCertificate = app.document.querySelector('#puesto-third-certificate');
+                thirdCertificate.value = 'eoi-B2';
+                thirdCertificate.dispatchEvent(new app.Event('change', { bubbles: true }));
+                const summary = app.document.querySelector('#puestos-final-summary').parentElement.textContent;
+                assert(summary.includes('código técnico 11590005') && summary.includes('código técnico 10590005') && summary.includes('código técnico 12590005') && summary.includes('CPE 3'), 'No incluye los tres puestos bilingües');
+                assert(!api.INITIAL_STATE.bilingual.thirdPost.enabled, 'Muta el estado inicial del tercer puesto');
+                api.setPuestoAdditionalBilingualAnswer('language', 'Alemán');
+                assert(!api.getState().bilingual.thirdPost.enabled, 'No limpia el tercer puesto si el segundo pasa a usar su idioma');
+                api.setPuestoAdditionalBilingualAnswer('language', 'Francés');
+                api.setPuestoAdditionalBilingualAnswer('enabled', true, 'thirdPost');
+                api.setPuestoAdditionalBilingualAnswer('enabled', false);
+                assert(!api.getState().bilingual.thirdPost.enabled, 'No limpia el tercer puesto al quitar el segundo');
+                api.setState(fresh({
+                    puestos: { ...api.INITIAL_STATE.puestos, cuerpo: 'secundaria', especialidades: ['105'] },
+                    bilingual: { ...api.INITIAL_STATE.bilingual, enabled: true, specialty: '590105', language: 'Inglés', certificate: 'eoi-B2', certificateLevel: 'B2' }
+                }));
+                api.setPuestoAdditionalBilingualAnswer('enabled', true);
+                assert(!parsed(api.renderPositionsSection()).querySelector('#puestos-bilingual-third'), 'Ofrece un tercer puesto en una especialidad con solo dos idiomas');
+            });
+            await test('Puestos: resumen final separa concurso 2026-27 y colocacion 2025-26', () => {
+                api.setState(fresh({
+                    puestos: { ...api.INITIAL_STATE.puestos, cuerpo: 'secundaria', especialidades: ['005'] },
+                    bilingual: { enabled: true, specialty: '590005', language: 'Inglés', certificateLevel: 'B2', certificate: 'fce' }
+                }));
+                const summaryView = parsed(api.renderPuestoFinalSummary());
+                const summary = summaryView.textContent;
+                assert(summary.includes('¿Qué puedes pedir?') && summary.includes('Concurso de traslados 2026-27'), 'No identifica qué se puede pedir en el concurso actual');
+                assert(summary.includes('Geografía e Historia (Inglés)') && summary.includes('código técnico 11590005') && summary.includes('especialidad 005 y CPE 2'), 'No diferencia los códigos técnicos y los campos de la solicitud');
+                assert(summary.includes('Apoyo al área sociolingüística') && summary.includes('(058)'), 'No recoge apoyo sociolingüístico');
+                assert(summary.includes('Competencia lectora para Secundaria (CL590PCT,'), 'No recoge competencia lectora');
+                assert(!summary.includes('previsiblemente, se abrirá') && summary.includes('No se presupone fecha de apertura'), 'Publica una fecha no confirmada de colocacion de efectivos');
+                assert(summary.includes('Apoyo al ámbito socio-lingüístico en ZTS (ZT590058'), 'No recoge ZTS');
+                assert(summary.includes('30 h de tutoría virtual Moodle') && summary.includes('No es un curso conjunto de 100 h'), 'No refleja el requisito exacto de Geografía e Historia a distancia');
+                assert(summary.includes('Ver otros puestos del Anexo VII de 2025-26'), 'Falta la lista de referencia del Anexo VII');
+                assert(!summary.includes('Puestos de Música y Artes Escénicas que indicas cumplir') && !summary.includes('Todavía no has marcado ningún puesto.'), 'Muestra los puestos de Música en un cuerpo diferente');
+                const summarySection = summaryView.querySelector('#puestos-final-summary').parentElement;
+                const summaryChildren = [...summarySection.children];
+                const resultsIndex = summaryChildren.findIndex(child => child.querySelector('h4')?.textContent === 'Concurso de traslados 2026-27');
+                assert(resultsIndex > summaryChildren.findIndex(child => child.matches('details')), 'Los resultados aparecen antes de las referencias');
+                assert(summaryView.querySelector('li svg'), 'Los resultados positivos no muestran el check verde');
+                const distanceUi = parsed(api.renderPositionsSection());
+                assert(!distanceUi.querySelector('[aria-labelledby="puestos-results-title"] > ul'), 'Mantiene una lista inicial redundante o vacía para GEH');
+                const distanceFieldset = [...distanceUi.querySelectorAll('fieldset')].find(fieldset => fieldset.textContent.includes('Geografía e Historia a distancia'));
+                assert(distanceFieldset && distanceFieldset.querySelectorAll('input[type="checkbox"]').length === 3, 'No permite confirmar las vías y la formación Moodle');
+                api.setState(fresh({ puestos: { ...api.INITIAL_STATE.puestos, cuerpo: 'musica' } }));
+                const musicSummary = parsed(api.renderPuestoFinalSummary());
+                assert(musicSummary.textContent.includes('Todavía no has marcado ningún puesto.'), 'No explica que aún no se ha marcado ningún puesto de Música');
+                const musicSummarySection = musicSummary.querySelector('#puestos-final-summary').parentElement;
+                assert(musicSummarySection.lastElementChild.querySelector('h4')?.textContent.includes('Puestos de Música y Artes Escénicas que indicas cumplir'), 'La lista de acreditación de Música no queda al final');
+                api.setState(fresh({ puestos: { ...api.INITIAL_STATE.puestos, cuerpo: 'secundaria', especialidades: ['005'], gehDistanceExeLearning: true } }));
+                assert(parsed(api.renderPuestoFinalSummary()).textContent.includes('30 h de tutoría virtual Moodle'), 'No mantiene pendiente la acreditación de 30 horas Moodle');
+                for (const pathway of ['gehDistanceExeLearning', 'gehDistanceTeachingYear']) {
+                    api.setState(fresh({ puestos: { ...api.INITIAL_STATE.puestos, cuerpo: 'secundaria', especialidades: ['005'], [pathway]: true, gehDistanceMoodle30h: true } }));
+                    const confirmedSummary = parsed(api.renderPuestoFinalSummary());
+                    assert([...confirmedSummary.querySelectorAll('li')].some(item => item.textContent.trim() === 'Geografía e Historia a distancia (ED590005).'), 'No muestra el puesto confirmado solo con su nombre y código');
+                    assert(!confirmedSummary.textContent.includes('has confirmado un curso académico'), 'Repite los requisitos ya confirmados en el resultado');
+                    assert(!confirmedSummary.textContent.includes('Requisitos por confirmar'), 'Mantiene pendiente el puesto a distancia pese a cumplir los requisitos');
+                }
+                api.setState(fresh({ puestos: { ...api.INITIAL_STATE.puestos, cuerpo: 'eoi', especialidades: ['002'] } }));
+                assert(parsed(api.renderPuestoFinalSummary()).textContent.includes('Árabe en IES (PE590ARA'), 'No recoge Árabe en IES');
+                api.setState(fresh({ puestos: { ...api.INITIAL_STATE.puestos, cuerpo: 'musica' } }));
+                const musicUi = parsed(api.renderPositionsSection());
+                const musicFieldset = [...musicUi.querySelectorAll('fieldset')].find(fieldset => fieldset.textContent.includes('Anexo III 2025-26'));
+                assert(musicFieldset && musicFieldset.querySelectorAll('input[type="checkbox"]').length === 18, 'No presenta los puestos específicos del Anexo III');
+                api.setPuestoAnswer('musicSpecificPost', 'CH593006');
+                assert(parsed(api.renderPuestoFinalSummary()).textContent.includes('Canto Histórico (CH593006; confirmas'), 'No incorpora el puesto musical confirmado al resultado');
+                api.setPuestoAnswer('musicSpecificPost', 'CH593006');
+                assert(!parsed(api.renderPuestoFinalSummary()).textContent.includes('Canto Histórico (CH593006; confirmas'), 'No permite retirar una selección musical');
+            });
+            await test('El comprobador bilingue comparte sus respuestas entre 3.3, 5.5 y Puestos', () => {
+                const bilingual = { enabled: true, specialty: '590001', language: 'Inglés', certificateLevel: 'B2', certificate: 'fce' };
+                api.setState(fresh({ puestos: { ...api.INITIAL_STATE.puestos, cuerpo: 'secundaria', especialidades: ['001'] }, bilingual }));
+                for (const tab of [7, 3, 5, 7]) {
+                    app.switchTab(tab);
+                    assert(app.document.querySelector('#bilingual-language').value === 'Inglés', `Pierde idioma al abrir ${tab}`);
+                    if (tab === 7) assert(app.document.querySelector('#puestos-bilingual-590001').checked, 'Pierde especialidad marcada en Puestos');
+                    else assert(app.document.querySelector('#bilingual-specialty').value === '590001', `Pierde especialidad al abrir ${tab}`);
+                    assert(app.document.querySelector('#bilingual-certificate').value === 'fce', `Pierde titulo al abrir ${tab}`);
+                    assert(app.document.querySelector('[data-bilingual-result="yes"]'), `Resultado diferente en ${tab}`);
+                }
+                assert(api.getState().bilingual === bilingual, 'Duplica o reemplaza el objeto compartido');
+                app.switchTab(7);
+                assert(app.document.querySelector('#tab-7').textContent.trim() === 'Puestos', 'La navegación no muestra Puestos');
+                assert(app.document.querySelector('#tab-8').textContent.trim() === 'Resumen', 'Resumen no permanece al final');
+            });
+            await test('Fase de todas las olas vuelve a aleatorizarse entre cargas', () => {
+                api.setState(fresh());
+                app.switchTab(1);
+                app.switchTab(8);
+                const waves = [...app.document.querySelectorAll('.landing-wave, .summary-wave, .credits-wave')];
+                assert(waves.length >= 12, `Olas insuficientes: ${waves.length}`);
+                const originalRandom = app.Math.random;
+                try {
+                    app.Math.random = () => 0.1;
+                    api.randomizeWavePhases();
+                    const firstPhases = waves.map(wave => wave.style.animationDelay);
+                    app.Math.random = () => 0.8;
+                    api.randomizeWavePhases();
+                    const secondPhases = waves.map(wave => wave.style.animationDelay);
+                    assert(firstPhases.every((phase, index) => phase !== secondPhases[index]), 'La fase no cambia');
+                    assert(waves.every(wave => Number.parseFloat(wave.style.animationDelay) < 0), 'Fase aleatoria no negativa');
+                } finally {
+                    app.Math.random = originalRandom;
+                }
+            });
+            await test('Catedraticos puntua por pertenencia; los 8 anos solo generan consejo de acceso', () => {
+                for (const [serviceYears, careerStartDate, shouldWarn] of [
+                    [7, '', true],
+                    [8, '', false],
+                    [20, '2019-11-26', true],
+                    [20, '2018-11-26', false]
+                ]) {
+                    api.setState(fresh({
+                        s2_catedratico: true,
+                        s1_2_1_years: serviceYears,
+                        seniorityWizard: { status: careerStartDate ? 'definitive' : '', careerStartDate }
+                    }));
+                    const section2 = parsed(app.renderSection2());
+                    const warning = section2.querySelector('#catedraticos-eligibility-warning');
+                    assert(warning.classList.contains('hidden') !== shouldWarn, 'Aviso no coincide con los años de carrera');
+                    assert(warning.classList.contains('bg-amber-50'), 'Debe ser un consejo, no un bloqueo');
+                    near(api.Calculators.section2(api.getState()), 5);
+                    const bar = section2.querySelector('#progress-bar-score-s2');
+                    assert(!bar.classList.contains('progress-bar-blocked') && bar.style.width === '100%', 'La pertenencia no debe bloquearse por las fechas');
+                    assert(section2.querySelector('#progress-score-s2').getAttribute('aria-valuenow') === '5', 'Progreso accesible incorrecto');
+                    assert(!section2.querySelector('#progress-badge-score-s2').classList.contains('invisible'), 'Máximo alcanzado incorrecto');
+                    if (shouldWarn) assert(section2.querySelector('#catedraticos-eligibility-warning a').href.includes('/acceso-a-catedras-2026-procedimiento'), 'Falta enlace oficial');
+                }
+                api.setState(fresh({ s2_catedratico: true, s1_2_1_years: 20, seniorityWizard: { status: 'practice' } }));
+                assert(parsed(app.renderSection2()).querySelector('#catedraticos-eligibility-warning'), 'No advierte en prácticas');
+                assert(api.Calculators.section2(api.getState()) === 0, 'En prácticas no puntúa como catedrático/a');
+                api.setState(fresh({ s2_catedratico: false, seniorityWizard: { status: 'practice' } }));
+                const unchecked = parsed(app.renderSection2());
+                assert(unchecked.querySelector('#catedraticos-eligibility-warning').classList.contains('hidden'), 'El aviso rojo solo debe salir al marcar la casilla');
+                assert(!unchecked.querySelector('#progress-bar-score-s2').classList.contains('progress-bar-blocked') && unchecked.querySelector('#progress-bar-score-s2').style.width === '0%', 'Sin marcar, la barra debe estar vacía');
+            });
+            await test('Catedraticos: estima participacion a los 8 anos y baremo lleno a los 18', () => {
+                const timelineFor = (overrides) => {
+                    api.setState(fresh(overrides));
+                    return parsed(app.renderSection2()).querySelector('#catedraticos-timeline');
+                };
+                const assertOrderLink = (timeline) => {
+                    const link = timeline.querySelector('#catedraticos-order-link');
+                    assert(link, 'Falta el enlace a la Orden de Catedráticos');
+                    assert(link.getAttribute('href') === 'https://www.juntadeandalucia.es/boja/2026/183/c01/BOJA26-218301-00030-12327-01_00343557.pdf', 'Enlace al BOJA incorrecto');
+                    assert(link.target === '_blank' && link.rel.includes('noopener'), 'El enlace debe abrirse en otra pestaña de forma segura');
+                    assert(link.textContent.includes('Orden de 18 de septiembre de 2026') && link.textContent.includes('Catedráticos') && link.textContent.includes('↗'), 'Texto del enlace incorrecto');
+                    assert(timeline.lastElementChild.contains(link), 'El enlace debe ir al final del cuadro');
+                };
+                let timeline = timelineFor({ s1_2_1_years: 6, seniorityWizard: { status: 'definitive', careerStartDate: '2020-09-01' } });
+                assert(!timeline.classList.contains('hidden') && timeline.classList.contains('bg-yellow-50'), 'La estimación amarilla no se muestra');
+                assertOrderLink(timeline);
+                assert(timeline.querySelector('#catedraticos-access-date').textContent.includes('Podrás participar en el acceso a Catedráticos a partir del 1 de septiembre de 2028'), 'Fecha de participación incorrecta');
+                assert(timeline.querySelector('#catedraticos-max-seniority-date').textContent.includes('Podrás llenar el baremo de antigüedad (4 puntos) el 1 de septiembre de 2038'), 'Fecha de baremo lleno incorrecta');
+
+                timeline = timelineFor({ s1_2_1_years: 30, seniorityWizard: { status: 'provisional', careerStartDate: '1996-02-29' } });
+                assert(timeline.querySelector('#catedraticos-access-date').textContent.includes('Ya puedes participar') && timeline.textContent.includes('29 de febrero de 2004'), 'Participación pasada incorrecta');
+                assert(timeline.querySelector('#catedraticos-max-seniority-date').textContent.includes('Ya llenas el baremo de antigüedad') && timeline.textContent.includes('1 de marzo de 2014'), 'Baremo lleno pasado incorrecto');
+
+                timeline = timelineFor({ seniorityWizard: { status: '', careerStartDate: '' } });
+                assert(timeline.querySelector('button[onclick="openSeniorityWizard()"]') && !timeline.querySelector('#catedraticos-access-date'), 'Sin fecha de carrera debe pedir el cuestionario');
+                assertOrderLink(timeline);
+                timeline = timelineFor({ seniorityWizard: { status: 'practice', careerStartDate: '2026-09-01' } });
+                assert(timeline.querySelector('#catedraticos-access-date').textContent.includes('8 años después de tu nombramiento') && !timeline.textContent.includes('2034'), 'En prácticas no debe estimar con una fecha de carrera');
+                assertOrderLink(timeline);
+                assert(timelineFor({ s2_catedratico: true, s1_2_1_years: 6, seniorityWizard: { status: 'definitive', careerStartDate: '2020-09-01' } }).classList.contains('hidden'), 'La estimacion de acceso no debe condicionar una pertenencia ya declarada');
+                assert(timelineFor({ s2_catedratico: true, s1_2_1_years: 20, seniorityWizard: { status: 'definitive', careerStartDate: '2006-09-01' } }).classList.contains('hidden'), 'Debe ocultarse si ya es catedrático/a');
+                assert(!timelineFor({ puestos: { ...api.INITIAL_STATE.puestos, cuerpo: 'maestros' }, seniorityWizard: { status: 'definitive', careerStartDate: '2020-09-01' } }), 'Maestros no accede a Catedráticos');
+            });
+            await test('Preguntas de tutoria adaptadas a las fechas y a la condicion de carrera', () => {
+                for (const [bodyStartDate, careerStartDate, ask4, ask6] of [
+                    ['', '', true, true],
+                    ['2007-08-31', '2023-08-31', true, true],
+                    ['2007-09-01', '2023-09-01', false, false],
+                    ['2020-09-01', '2024-09-01', false, false]
+                ]) {
+                    api.setState(fresh({ seniorityWizard: { status: 'provisional', bodyStartDate, careerStartDate } }));
+                    const section4 = parsed(api.renderSection4());
+                    const section6 = parsed(api.renderSection6());
+                    assert(!!section4.querySelector('[aria-label="Funciones de tutoría anteriores al 1 de septiembre de 2007"]') === ask4, 'Pregunta 2007 incorrecta');
+                    assert(!!section6.querySelector('[aria-label="Tutorización de funcionario/a en prácticas antes del curso 2023/24"]') === ask6, 'Pregunta 2023 incorrecta');
+                    assert(section4.querySelector('[name="s4_3_tutoria_years"]').disabled === ask4, 'Campo 4.3 incorrecto');
+                    assert(section6.querySelector('[name="s6_6_tutor_aspirantes"]').disabled === ask6, 'Campo 6.6 incorrecto');
+                }
+                const s = fresh({ s1_2_1_years: 20, s6_6_tutor_aspirantes: 3, seniorityWizard: { status: 'practice' } });
+                api.setState(s);
+                assert(parsed(api.renderSection6()).querySelector('[name="s6_6_tutor_aspirantes"]').disabled, 'En practicas puede tutorizar');
+                near(api.Calculators.calc66(s), 0);
+                s.seniorityWizard = { status: 'provisional', careerStartDate: '2025-09-01' };
+                near(api.Calculators.calc66(s), 0.6);
+            });
+            await test('EOI no selecciona B1 ni puntua sin elegir nivel', () => {
+                api.setState(fresh({ lang33Mode: 'eoi' }));
+                app.switchTab(3);
+                api.addIdiomaForOrigin('EOI');
+                assert(api.getState().idiomas[0].nivel === '', 'Nivel inicial no vacio');
+                api.updateIdioma(0, 'idioma', 'Inglés');
+                const select = app.document.querySelector('[aria-label="Nivel del certificado EOI"]');
+                assert(select.value === '', 'Selector con nivel preseleccionado');
+                near(api.Calculators.calc33(api.getState()), 0);
+                api.updateIdioma(0, 'nivel', 'C1');
+                near(api.Calculators.calc33(api.getState()), 3);
+                api.updateIdioma(0, 'nivel', '');
+                near(api.Calculators.calc33(api.getState()), 0);
+            });
+            await test('Conserva niveles EOI guardados y mayor nivel por idioma', () => {
+                const s = fresh({ idiomas: [
+                    { idioma: 'Inglés', nivel: 'B1', origen: 'EOI' },
+                    { idioma: 'Inglés', nivel: 'C2', origen: 'EOI' },
+                    { idioma: 'Francés', nivel: '', origen: 'EOI' }
+                ] });
+                near(api.Calculators.calc33(s), 4);
+            });
+            await test('ACLES sigue requiriendo un certificado reconocido', () => {
+                const [certificado, nivel] = api.ACLES_CERTIFICATES.Inglés.find(([, level]) => level === 'B2');
+                const s = fresh({ idiomas: [{ idioma: 'Inglés', nivel, certificado, origen: 'ACLES' }] });
+                near(api.Calculators.calc55(s), 2);
+                s.idiomas[0].certificado = '';
+                near(api.Calculators.calc55(s), 0);
+            });
+            await test('Letras solo en desglose, no en formularios de 3.3 y 5.4', () => {
+                api.setState(fresh({
+                    lang33Mode: 'eoi', s5_4_competencia_digital: 'C2',
+                    idiomas: [{ idioma: 'Inglés', nivel: 'B1', origen: 'EOI' }]
+                }));
+                assert(!/3\.3 [a-g]\)/.test(api.renderSection3()), 'Letras visibles en 3.3');
+                assert(!/5\.4 [a-f]\)/.test(api.renderSection5()), 'Letras visibles en 5.4');
+                assert(api.renderBreakdown().includes('3.3 d)'), 'Falta letra EOI en desglose');
+                assert(api.renderBreakdown().includes('5.4 f)'), 'Falta letra CDD en desglose');
+            });
+            await test('Cargos admisibles anteriores no se limitan a 1.2.1 del cuerpo actual', () => {
+                const s = fresh({ s1_2_1_years: 2, s1_2_1_months: 2, s1_2_2_years: 99 });
+                Object.keys(api.SERVICE_PERIODS).filter(p => p.startsWith('s4_')).forEach(p => { s[`${p}_years`] = 9; });
+                const limited = api.getLimitedMeritState(s);
+                Object.keys(api.SERVICE_PERIODS).filter(p => p.startsWith('s4_')).forEach(p => {
+                    assert(limited[`${p}_years`] === 9 && limited[`${p}_months`] === 0, `Descarta servicios de otros cuerpos: ${p}`);
+                });
+                near(api.Calculators.calc41(s), 40.5);
+                near(api.Calculators.calc42(s), 27);
+                near(api.Calculators.calc43(s), 10);
+                s.s1_2_2_years = 0;
+                near(api.Calculators.calc41(s), 40.5);
+                assert(s.s4_1_director_years === 9, 'Se borraron los datos introducidos');
+            });
+            await test('Proyectos, tribunales y tutorizaciones no se recortan por 1.2.1; aspirantes conserva el limite desde 2023', () => {
+                const s = fresh({ s1_2_1_years: 2, s1_2_1_months: 11 });
+                Object.keys(api.SERVICE_COUNTS).forEach(name => { s[name] = 9; });
+                const limited = api.getLimitedMeritState(s);
+                Object.keys(api.SERVICE_COUNTS).forEach(name => assert(limited[name] === (name === 's6_6_tutor_aspirantes' ? 3 : 9), name));
+                near(api.Calculators.calc62(s), 2.5);
+                near(api.Calculators.calc65(s), 4.5);
+                near(api.Calculators.calc66(s), 1.5);
+                s.s1_2_1_years = 10;
+                assert(api.getServiceCountLimit(s, 's6_6_tutor_aspirantes') === 3, 'Supera 3 cursos');
+            });
+            await test('Sin 1.2.1, 1.1 sigue limitado pero otros meritos acreditados no se anulan', () => {
+                const s = fresh({ s1_2_2_years: 99 });
+                Object.keys(api.SERVICE_PERIODS).forEach(p => { s[`${p}_years`] = 9; });
+                Object.keys(api.SERVICE_COUNTS).forEach(name => { s[name] = 9; });
+                near(api.Calculators.calc11(s), 0);
+                near(api.Calculators.section4(s), 30);
+                near(api.Calculators.calc62(s), 2.5);
+                near(api.Calculators.calc65(s), 4.5);
+                near(api.Calculators.calc66(s), 1.5);
+            });
+            await test('Meses sueltos no completan un ano y se mantiene el tope de tutoria de 2007', () => {
+                const s = fresh({ s1_2_1_months: 11, s6_6_tutor_master_grado: 1 });
+                near(api.Calculators.calc66(s), 0.1);
+                s.s1_2_1_years = 1;
+                near(api.Calculators.calc66(s), 0.1);
+                s.s1_2_1_years = 40;
+                s.s4_3_tutoria_years = 30;
+                const limited = api.getLimitedMeritState(s);
+                assert(limited.s4_3_tutoria_years === 19 && limited.s4_3_tutoria_months === 2, 'No conserva el tope de 2007');
+            });
+            await test('No limita premios o proyectos de investigacion por antiguedad', () => {
+                const s = fresh({ s6_2_intl_1: 1, s6_2_investigacion_projects: 2 });
+                near(api.Calculators.calc62(s), 1.9);
+            });
+            await test('Formulario 6.2 a) agrupa premios e investigacion y 6.2 b) agrupa planes educativos', () => {
+                api.setState(fresh({ s6_2_investigacion_projects: 2 }));
+                const section = parsed(api.renderSection6());
+                const headings = [...section.querySelectorAll('h4')];
+                const groupAHeading = headings.find(heading => heading.textContent.startsWith('6.2 a) - '));
+                const groupBHeading = headings.find(heading => heading.textContent.startsWith('6.2 b) - '));
+                const groupA = groupAHeading?.parentElement;
+                const groupB = groupBHeading?.parentElement;
+                assert(groupA && groupB, 'Faltan los dos subapartados oficiales');
+                assert(groupBHeading.textContent.startsWith('6.2 b) - Coordinación'), 'El título no conserva la caja del desglose oficial');
+                assert(headings.every(heading => !heading.classList.contains('uppercase')), 'Los títulos no deben forzarse a mayúsculas');
+                const research = groupA.querySelector('[name="s6_2_investigacion_projects"]');
+                assert(research && research.value === '2', 'No muestra la participacion en investigacion guardada');
+                assert(!research.disabled && !groupB.contains(research), 'La investigacion no corresponde al 6.2 a)');
+                assert(groupA.querySelector('[name="s6_2_intl_1"]'), 'Premios fuera del 6.2 a)');
+                for (const name of ['s6_2_coord_plan_igualdad_years', 's6_2_coord_proyectos_years', 's6_2_part_proyectos_years']) {
+                    assert(groupB.querySelector(`[name="${name}"]`), `${name} fuera del 6.2 b)`);
+                }
+            });
+            await test('Publicaciones 6.1 muestra y desglosa los subapartados en orden a, b, c', () => {
+                const section = parsed(api.renderSection6());
+                const headings = [...section.querySelectorAll('h4')].slice(0, 3).map(heading => heading.textContent);
+                assert(JSON.stringify(headings) === JSON.stringify([
+                    '6.1 a) Libros didácticos / científicos',
+                    '6.1 b) Revistas',
+                    '6.1 c) Obras literarias'
+                ]), `Orden incorrecto en el formulario: ${headings.join(' | ')}`);
+                api.setState(fresh({
+                    s6_1_libros_autor: 1,
+                    s6_1_revistas_autor: 1,
+                    s6_1_obras_literarias_autor: 1
+                }));
+                const labels = [...parsed(api.renderBreakdown()).querySelectorAll('.print-breakdown-label')]
+                    .map(label => label.textContent)
+                    .filter(label => label.startsWith('6.1 '));
+                const categories = [...new Set(labels.map(label => label.match(/^6\.1 ([abc])\)/)?.[1]).filter(Boolean))];
+                assert(JSON.stringify(categories) === JSON.stringify(['a', 'b', 'c']), `Orden incorrecto en el desglose: ${categories.join(', ')}`);
+            });
+            await test('La etiqueta larga de espectáculos crece sin recortar el texto en móvil', () => {
+                frame.style.width = '320px';
+                api.setState(fresh());
+                app.closeLanding();
+                app.switchTab(6);
+                const card = app.document.querySelector('[name="s6_3_espectaculos_gran"]')?.closest('.bg-gray-50');
+                const label = card?.querySelector('.merit-card-label');
+                assert(label, 'No encuentra la etiqueta de gran formato');
+                assert(label.scrollHeight <= label.clientHeight + 1, `La etiqueta sobresale de su caja: ${label.scrollHeight}px de contenido en ${label.clientHeight}px`);
+            });
+            await test('Investigacion en 6.2 a) actualiza la puntuacion y aparece en el desglose y PDF', () => {
+                api.setState(fresh());
+                app.switchTab(6);
+                const input = app.document.querySelector('[name="s6_2_investigacion_projects"]');
+                input.value = '2';
+                api.handleInput(input);
+                near(api.Calculators.calc62(api.getState()), 0.4);
+                assert(app.document.getElementById('score-s62').textContent.includes('0,4000'), 'Puntuacion de 6.2 desactualizada');
+                const breakdown = parsed(api.renderBreakdown()).textContent;
+                assert(breakdown.includes('6.2 a) - Participación en proyectos de investigación o innovación educativa (2 proyectos)'), 'Falta la investigacion en el desglose');
+                assert(breakdown.includes('0,4000'), 'Valor incorrecto en el desglose');
+                const summary = parsed(api.renderSummary());
+                assert(summary.textContent.includes('6.2 a) - Participación en proyectos de investigación o innovación educativa (2 proyectos)'), 'Falta la investigacion en el informe imprimible');
+                assert([...summary.querySelectorAll('.print-breakdown-section-title')].every(title => !title.classList.contains('uppercase')), 'El desglose no debe forzar los títulos a mayúsculas');
+                assert([...summary.querySelectorAll('.print-summary-table-heading')].every(title => !title.classList.contains('uppercase')), 'La cabecera de la tabla no debe forzarse a mayúsculas');
+            });
+            await test('6.2 a) y 6.2 b) comparten el tope sin cambiar las puntuaciones existentes', () => {
+                const s = fresh({
+                    s1_2_1_years: 5, s6_2_auto_1: 1, s6_2_investigacion_projects: 2,
+                    s6_2_coord_proyectos_years: 1, s6_2_part_proyectos_years: 2
+                });
+                near(api.Calculators.calc62(s), 1.8);
+                api.setState(s);
+                const breakdown = parsed(api.renderBreakdown()).textContent;
+                for (const label of ['6.2 a) - Premio', '6.2 b) - Coordinación de otros proyectos', '6.2 b) - Participación en proyectos']) {
+                    assert(breakdown.includes(label), `Falta ${label}`);
+                }
+                s.s6_2_coord_plan_igualdad_years = 1;
+                near(api.Calculators.calc62(s), 2.5);
+                s.s6_2_investigacion_projects = 20;
+                near(api.Calculators.calc62(s), 2.5);
+                assert(s.s6_2_investigacion_projects === 20, 'Borra los meritos al alcanzar el tope');
+            });
+            await test('1.1 excluye practicas e interinidad cuando se conoce el nombramiento', () => {
+                const s = fresh({
+                    s1_2_1_years: 20, s1_1_1_years: 20, s1_1_2_years: 20, s1_1_3_years: 20,
+                    seniorityWizard: { status: 'definitive', careerStartDate: '2025-09-01' }
+                });
+                const limited = api.getLimitedMeritState(s);
+                assert(limited.s1_1_1_years === 1 && limited.s1_1_1_months === 2, 'Incluye servicios anteriores a carrera');
+                assert(limited.s1_1_2_years === 0, 'Computa provisionalidad sin confirmar el supuesto del primer destino');
+                assert(limited.s1_1_3_years === 1 && limited.s1_1_3_months === 2, 'Compensatoria supera carrera');
+            });
+            await test('Primer definitivo voluntario suma provisionalidad anterior en calculo y desglose', () => {
+                const s = fresh({
+                    s1_2_1_years: 3, s1_2_1_months: 2,
+                    s1_1_1_years: 1, s1_1_1_months: 2,
+                    s1_1_2_years: 1, s1_1_3_years: 3,
+                    seniorityWizard: {
+                        status: 'definitive', firstDefinitiveParticipation: 'yes',
+                        careerStartDate: '2024-09-01', definitiveStartDate: '2025-09-01'
+                    }
+                });
+                const limited = api.getLimitedMeritState(s);
+                assert(limited.s1_1_2_years === 1 && limited.s1_1_2_months === 0, 'No computa el año provisional anterior');
+                assert(limited.s1_1_3_years === 1 && limited.s1_1_3_months === 2, 'Recupera especial dificultad anterior al definitivo');
+                s.s1_1_3_years = 0;
+                near(api.Calculators.calc11(s), 8.6666);
+                api.setState(s);
+                const breakdown = parsed(api.renderBreakdown()).textContent;
+                assert(breakdown.includes('Provisionalidad anterior al primer destino definitivo (1 año y 0 meses)'), 'No identifica el periodo historico en el informe');
+                assert(breakdown.includes('4,0000'), 'No muestra los cuatro puntos historicos');
+                assert(!parsed(api.renderSection1()).querySelector('[name="s1_1_2_years"]').disabled, 'El periodo historico sigue deshabilitado');
+            });
+            await test('Provisionalidad anterior limitada por fechas y no por un maximo de dos años', () => {
+                const s = fresh({
+                    s1_2_1_years: 10, s1_1_1_years: 2, s1_1_1_months: 2, s1_1_2_years: 9,
+                    seniorityWizard: {
+                        status: 'definitive', firstDefinitiveParticipation: 'yes',
+                        careerStartDate: '2020-09-01', definitiveStartDate: '2024-09-01'
+                    }
+                });
+                const limited = api.getLimitedMeritState(s);
+                assert(limited.s1_1_2_years === 4 && limited.s1_1_2_months === 0, 'No respeta los cuatro años anteriores');
+                assert(s.s1_1_2_years === 9, 'Borra el exceso introducido');
+                near(api.completeMonthsBetween('2024-09-15', '2025-09-01'), 11);
+                near(api.completeMonthsBetween('2024-09-01', '2025-09-01'), 12);
+                assert(api.completeMonthsBetween('2025-09-01', '2024-09-01') === null, 'Acepta un intervalo invertido');
+                api.setState(s);
+                const notice = parsed(api.renderSection1()).querySelector('[data-service-period="s1_1_2"]');
+                assert(!notice.classList.contains('hidden') && notice.textContent.includes('4 años y 0 meses'), 'Falta el aviso del limite historico');
+            });
+            await test('Sin fechas, la provisionalidad anterior no duplica los meses de 1.1.1', () => {
+                const s = fresh({
+                    s1_2_1_years: 4, s1_1_1_years: 2, s1_1_2_years: 3,
+                    seniorityWizard: { status: 'definitive', firstDefinitiveParticipation: 'yes' }
+                });
+                const limited = api.getLimitedMeritState(s);
+                assert(limited.s1_1_2_years === 2, 'Duplica tiempo definitivo y provisional');
+                near(api.Calculators.calc11(s), 16);
+                assert(JSON.stringify(api.getLimitedMeritState(limited)) === JSON.stringify(limited), 'La limitacion cambia al aplicarla otra vez');
+            });
+            await test('Confirmacion manual del primer definitivo habilita 1.1.2 sin borrar las cifras', () => {
+                api.setState(fresh({
+                    s1_2_1_years: 4, s1_1_1_years: 2, s1_1_2_years: 1,
+                    seniorityWizard: { status: 'definitive', firstDefinitiveParticipation: '' }
+                }));
+                app.switchTab(1);
+                for (const answer of ['yes', 'no', '', 'yes']) {
+                    const select = app.document.getElementById('first-definitive-participation');
+                    select.value = answer;
+                    select.dispatchEvent(new app.Event('change', { bubbles: true }));
+                    const input = app.document.querySelector('[name="s1_1_2_years"]');
+                    assert(input.disabled === (answer !== 'yes'), 'Estado incorrecto del campo historico');
+                    assert(api.getState().s1_1_2_years === 1, 'Borra la cifra al cambiar la confirmacion');
+                    near(api.Calculators.calc11(api.getState()), answer === 'yes' ? 12 : 8);
+                }
+                app.openSeniorityWizard();
+                assert(app.document.getElementById('wizard-first-definitive').value === 'yes', 'Cuestionario no recupera confirmacion manual');
+                assert(app.document.getElementById('wizard-provisional-years').value === '1', 'Cuestionario no recupera duracion manual');
+                app.closeSeniorityWizard();
+            });
+            await test('Cuestionario recoge y recupera la provisionalidad anterior al primer definitivo', () => {
+                api.setState(fresh());
+                app.openSeniorityWizard();
+                app.document.getElementById('wizard-status').value = 'definitive';
+                app.setWizardDateValue('wizard-definitive-start', '2025-09-01');
+                app.setWizardDateValue('wizard-practice-start', '2023-09-01');
+                app.setWizardDateValue('wizard-career-start', '2024-09-01');
+                app.setWizardDateValue('wizard-body-start', '2023-09-01');
+                const steps = app.getSeniorityWizardSteps();
+                const history = steps.find(step => step.querySelector('#wizard-first-definitive'));
+                assert(history && app.validateSeniorityWizardStep(history), 'Permite omitir la confirmacion del supuesto');
+                app.document.getElementById('wizard-first-definitive').value = 'yes';
+                app.toggleWizardProvisionalHistory();
+                assert(!app.document.getElementById('wizard-provisional-years').disabled, 'No habilita años historicos');
+                app.document.getElementById('wizard-provisional-years').value = '1';
+                app.document.getElementById('wizard-provisional-months').value = '0';
+                assert(!app.validateSeniorityWizardStep(history), 'Rechaza respuestas validas');
+                app.setWizardHardshipAnswer('no');
+                app.applySeniorityWizard();
+                const s = api.getState();
+                assert(s.seniorityWizard.firstDefinitiveParticipation === 'yes', 'No guarda la confirmacion');
+                assert(s.s1_1_1_years === 1 && s.s1_1_1_months === 2, 'Altera la permanencia definitiva');
+                assert(s.s1_1_2_years === 1 && s.s1_1_2_months === 0, 'No guarda el periodo historico');
+                near(api.Calculators.calc11(s), 8.6666);
+                app.openSeniorityWizard();
+                assert(app.document.getElementById('wizard-first-definitive').value === 'yes', 'No recupera la confirmacion');
+                assert(app.document.getElementById('wizard-provisional-years').value === '1', 'No recupera los años');
+                app.document.getElementById('wizard-status').value = 'provisional';
+                assert(!app.getSeniorityWizardSteps().some(step => step.querySelector('#wizard-first-definitive')), 'Pregunta historica aparece estando provisional');
+                app.applySeniorityWizard();
+                assert(api.getState().s1_1_2_years === 2 && api.getState().s1_1_2_months === 2, 'No mantiene el calculo de la provisionalidad actual');
+                assert(api.getState().seniorityWizard.firstDefinitiveParticipation === '', 'Mantiene una confirmacion que ya no corresponde');
+                app.closeSeniorityWizard();
+            });
+            await test('Pregunta de provisionalidad anterior actualiza la fecha de carrera al volver al paso', () => {
+                api.setState(fresh());
+                app.openSeniorityWizard();
+                app.document.getElementById('wizard-status').value = 'definitive';
+                app.document.getElementById('wizard-first-definitive').value = 'yes';
+                app.toggleWizardProvisionalHistory();
+                const dialog = app.document.getElementById('seniority-wizard');
+                const historyIndex = app.getSeniorityWizardSteps().findIndex(step => step.querySelector('#wizard-first-definitive'));
+                for (const [date, expected] of [
+                    ['2024-09-01', 'el 01/09/2024'],
+                    ['2022-10-15', 'el 15/10/2022'],
+                    ['', 'tu nombramiento']
+                ]) {
+                    dialog.dataset.stepIndex = String(historyIndex - 1);
+                    api.renderSeniorityWizardStep();
+                    app.setWizardDateValue('wizard-career-start', date);
+                    dialog.dataset.stepIndex = String(historyIndex);
+                    api.renderSeniorityWizardStep();
+                    const question = app.document.getElementById('wizard-provisional-history-question');
+                    assert(question.textContent === `¿Cuánto tiempo estuviste en provisionalidad como funcionario/a de carrera desde ${expected} hasta obtener tu primer destino definitivo?`, 'Fecha o texto desactualizado');
+                    assert(!question.closest('[data-wizard-step]').classList.contains('hidden'), 'Pregunta oculta');
+                }
+                app.closeSeniorityWizard();
+            });
+            await test('Cuestionario rechaza meses invalidos y primer definitivo anterior a carrera', () => {
+                api.setState(fresh());
+                app.openSeniorityWizard();
+                app.document.getElementById('wizard-status').value = 'definitive';
+                app.document.getElementById('wizard-first-definitive').value = 'yes';
+                app.toggleWizardProvisionalHistory();
+                app.setWizardDateValue('wizard-definitive-start', '2024-09-01');
+                app.setWizardDateValue('wizard-practice-start', '2024-09-01');
+                app.setWizardDateValue('wizard-career-start', '2025-09-01');
+                const history = app.getSeniorityWizardSteps().find(step => step.querySelector('#wizard-first-definitive'));
+                assert(app.validateSeniorityWizardStep(history).includes('anterior'), 'Acepta definitivo anterior a carrera');
+                const before = JSON.stringify(api.getState());
+                app.applySeniorityWizard();
+                assert(JSON.stringify(api.getState()) === before, 'Aplica respuestas con fechas incoherentes');
+                assert(!app.document.getElementById('seniority-wizard-error').classList.contains('hidden'), 'Oculta el error');
+                app.setWizardDateValue('wizard-definitive-start', '2025-09-01');
+                const months = app.document.getElementById('wizard-provisional-months');
+                for (const value of ['12', '-1', '1.5']) {
+                    months.value = value;
+                    assert(app.validateSeniorityWizardStep(history).includes('meses completos'), 'Acepta meses invalidos');
+                }
+                app.closeSeniorityWizard();
+            });
+            await test('Compensatoria provisional permitida pero limitada por 1.1.2', () => {
+                const s = fresh({
+                    s1_2_1_years: 20, s1_1_2_years: 2, s1_1_2_months: 3, s1_1_3_years: 9,
+                    seniorityWizard: { status: 'provisional', careerStartDate: '2020-09-01' }
+                });
+                const limited = api.getLimitedMeritState(s);
+                assert(limited.s1_1_3_years === 2 && limited.s1_1_3_months === 3, 'No limita a provisionalidad');
+                api.setState(s);
+                const input = parsed(api.renderSection1()).querySelector('[name="s1_1_3_years"]');
+                assert(!input.disabled, 'Compensatoria provisional deshabilitada');
+            });
+            await test('Funcionario/a en practicas: todo 1.1 a cero, incluso datos antiguos', () => {
+                const s = fresh({
+                    s1_2_1_years: 9, s1_1_1_years: 9, s1_1_2_years: 9, s1_1_3_years: 9,
+                    seniorityWizard: { status: 'practice' }
+                });
+                near(api.Calculators.calc11(s), 0);
+                api.setState(s);
+                const input = parsed(api.renderSection1()).querySelector('[name="s1_1_3_years"]');
+                assert(input.disabled, 'Compensatoria en practicas habilitada');
+            });
+            await test('Especial dificultad: Si/No habilita tipos y duracion y valida las respuestas', () => {
+                api.setState(fresh());
+                app.openSeniorityWizard();
+                app.document.getElementById('wizard-status').value = 'provisional';
+                api.renderSeniorityWizardStep();
+                const step = app.getSeniorityWizardSteps().find(item => item.querySelector('#wizard-hardship-answer'));
+                const fields = app.document.getElementById('wizard-hardship-fields');
+                const controls = [...fields.querySelectorAll('input')];
+                const years = app.document.getElementById('wizard-hardship-years');
+                const months = app.document.getElementById('wizard-hardship-months');
+                assert(controls.every(input => input.disabled) && fields.classList.contains('opacity-60'), 'Los campos no empiezan grises y desactivados');
+                assert(app.validateSeniorityWizardStep(step).includes('Indica si'), 'Permite omitir Si/No');
+                app.document.querySelector('[data-hardship-answer="yes"]').click();
+                assert(controls.every(input => !input.disabled) && !fields.classList.contains('opacity-60'), 'Si no ilumina y habilita los campos');
+                assert(app.document.querySelector('[data-hardship-answer="yes"]').getAttribute('aria-pressed') === 'true', 'No comunica la seleccion');
+                assert(app.validateSeniorityWizardStep(step).includes('Marca'), 'Permite omitir el tipo');
+                app.document.getElementById('wizard-hardship-compensatoria-zts').checked = true;
+                years.value = '1';
+                for (const value of ['12', '-1', '1.5']) {
+                    months.value = value;
+                    assert(app.validateSeniorityWizardStep(step).includes('meses completos'), 'Acepta meses invalidos');
+                }
+                months.value = '2';
+                years.value = '1.5';
+                assert(app.validateSeniorityWizardStep(step).includes('años completos'), 'Acepta años fraccionarios');
+                years.value = '1';
+                assert(!app.validateSeniorityWizardStep(step), 'Rechaza un periodo valido');
+                app.document.querySelector('[data-hardship-answer="no"]').click();
+                assert(controls.every(input => input.disabled) && fields.classList.contains('opacity-60'), 'No mantiene campos activos');
+                assert(!app.validateSeniorityWizardStep(step), 'No exige responder tipos con No');
+                app.setWizardHardshipAnswer('yes');
+                assert(years.value === '1' && months.value === '2', 'Pierde el borrador al alternar Si/No');
+                assert(app.document.getElementById('wizard-hardship-compensatoria-zts').checked, 'Pierde el tipo al alternar Si/No');
+                const warning = app.document.getElementById('wizard-hardship-eligibility-note');
+                assert(warning.classList.contains('bg-amber-50') && warning.textContent.includes('No cuentan interinidad ni prácticas'), 'Falta el aviso amarillo');
+                assert(app.document.getElementById('wizard-hardship-definitive-hint').textContent.includes('Sí pueden contar'), 'Excluye la provisionalidad admisible');
+                app.document.getElementById('wizard-status').value = 'practice';
+                api.renderSeniorityWizardStep();
+                assert(controls.every(input => input.disabled), 'Habilita tipos o duracion en practicas');
+                assert([...app.document.querySelectorAll('[data-hardship-answer]')].every(button => button.disabled), 'Permite responder Si en practicas');
+                app.closeSeniorityWizard();
+            });
+            await test('Especial dificultad recupera datos antiguos y suma ambas categorias una sola vez', () => {
+                api.setState(fresh({
+                    s1_1_3_years: 1, s1_1_3_months: 2,
+                    seniorityWizard: {
+                        status: 'definitive', definitiveStartDate: '2025-09-01', firstDefinitiveParticipation: 'no',
+                        practiceStartDate: '2023-09-01', careerStartDate: '2024-09-01', bodyStartDate: '2023-09-01'
+                    }
+                }));
+                app.openSeniorityWizard();
+                const step = app.getSeniorityWizardSteps().find(item => item.querySelector('#wizard-hardship-answer'));
+                assert(app.document.getElementById('wizard-hardship-answer').dataset.value === 'yes', 'No recupera el Si a partir del periodo antiguo');
+                assert(app.document.getElementById('wizard-hardship-years').value === '1' && app.document.getElementById('wizard-hardship-months').value === '2', 'Altera el periodo antiguo');
+                assert(app.validateSeniorityWizardStep(step).includes('Marca'), 'Inventa un tipo para datos antiguos');
+                for (const type of ['compensatoria-zts', 'dificil-desempeno']) {
+                    app.document.getElementById(`wizard-hardship-${type}`).checked = true;
+                }
+                assert(!app.validateSeniorityWizardStep(step), 'Rechaza marcar ambas categorias');
+                const definitiveNote = app.document.getElementById('wizard-hardship-definitive-note');
+                assert(!definitiveNote.classList.contains('hidden') && definitiveNote.textContent.includes('comisión'), 'No explica la comision desde destino definitivo');
+                app.applySeniorityWizard();
+                const s = api.getState();
+                assert(app.document.getElementById('seniority-wizard').classList.contains('hidden'), 'No aplica las respuestas validas');
+                assert(s.seniorityWizard.hardshipAnswer === 'yes' && s.seniorityWizard.hardshipTypes.length === 2, 'No guarda respuesta y tipos');
+                assert(s.s1_1_3_years === 1 && s.s1_1_3_months === 2, 'Duplica o pierde la duracion al marcar ambas categorias');
+                near(api.Calculators.calc11(s), 9.3332);
+                app.openSeniorityWizard();
+                assert(['compensatoria-zts', 'dificil-desempeno'].every(type => app.document.getElementById(`wizard-hardship-${type}`).checked), 'No restaura ambas categorias');
+                app.setWizardHardshipAnswer('no');
+                app.applySeniorityWizard();
+                const cleared = api.getState();
+                assert(cleared.seniorityWizard.hardshipAnswer === 'no' && cleared.seniorityWizard.hardshipTypes.length === 0, 'No conserva la respuesta No');
+                assert(cleared.s1_1_3_years === 0 && cleared.s1_1_3_months === 0, 'No sigue sumando un periodo oculto');
+                near(api.Calculators.calc11(cleared), 4.6666);
+                app.openSeniorityWizard();
+                assert(app.document.getElementById('wizard-hardship-answer').dataset.value === 'no' && app.document.getElementById('wizard-hardship-years').disabled, 'No recupera No y los campos desactivados');
+                app.closeSeniorityWizard();
+            });
+            await test('Especial dificultad cuenta en provisionalidad de carrera con el selector activado', () => {
+                api.setState(fresh({
+                    seniorityWizard: {
+                        status: 'provisional', practiceStartDate: '2023-09-01',
+                        careerStartDate: '2024-09-01', bodyStartDate: '2023-09-01'
+                    }
+                }));
+                app.openSeniorityWizard();
+                app.setWizardHardshipAnswer('yes');
+                app.document.getElementById('wizard-hardship-compensatoria-zts').checked = true;
+                app.document.getElementById('wizard-hardship-years').value = '1';
+                app.document.getElementById('wizard-hardship-months').value = '2';
+                app.applySeniorityWizard();
+                const s = api.getState();
+                assert(s.seniorityWizard.hardshipAnswer === 'yes' && s.s1_1_3_years === 1 && s.s1_1_3_months === 2, 'Excluye servicios en provisionalidad');
+                near(api.Calculators.calc11(s) - api.Calculators.calc11({ ...s, s1_1_3_years: 0, s1_1_3_months: 0 }), 4.6666);
+            });
+            await test('Cuestionario adapta la pregunta de compensatoria a las tres situaciones', () => {
+                for (const status of ['definitive', 'provisional', 'practice']) {
+                    app.document.getElementById('wizard-status').value = status;
+                    app.setWizardHardshipAnswer('yes');
+                    api.renderSeniorityWizardStep();
+                    const title = app.document.getElementById('wizard-hardship-title').textContent;
+                    assert(title.includes(status === 'definitive' ? 'último destino definitivo' : status === 'provisional' ? 'provisionalidad' : 'prácticas'), title);
+                    assert(app.document.getElementById('wizard-hardship-years').disabled === (status === 'practice'), 'Estado incorrecto del campo');
+                }
+            });
+            await test('Practicas aplazadas: casilla solo en practicas y aviso de adjudicacion por puntuacion', () => {
+                api.setState(fresh());
+                app.openSeniorityWizard();
+                app.setWizardDateValue('wizard-practice-start', '2023-09-01');
+                app.setWizardDateValue('wizard-career-start', '2024-09-01');
+                app.setWizardDateValue('wizard-practice-only-start', '2025-09-01');
+                app.setWizardDateValue('wizard-body-start', '2023-09-01');
+                for (const status of ['definitive', 'provisional', 'practice']) {
+                    app.document.getElementById('wizard-status').value = status;
+                    api.renderSeniorityWizardStep();
+                    assert(app.document.getElementById('wizard-postponed-practice-field').classList.contains('hidden') === (status !== 'practice'), `Visibilidad incorrecta en ${status}`);
+                }
+                app.document.getElementById('wizard-postponed-practice').checked = true;
+                app.applySeniorityWizard();
+                const s = api.getState();
+                assert(s.seniorityWizard.practicePostponed === true, 'No guarda las practicas aplazadas');
+                near(api.Calculators.calc11({ ...s, s1_1_1_years: 9 }), 0);
+                const section = api.renderSection1();
+                assert(section.includes('se adjudica según tu puntuación') && !section.includes('Puntuación real: 0'), 'Aviso de practicas aplazadas incorrecto');
+                assert(app.document.getElementById('header-total-note').classList.contains('hidden'), 'Muestra puntuacion real 0 con practicas aplazadas');
+                app.openSeniorityWizard();
+                assert(app.document.getElementById('wizard-postponed-practice').checked, 'No restaura la casilla');
+                app.document.getElementById('wizard-status').value = 'provisional';
+                app.setWizardHardshipAnswer('no');
+                app.applySeniorityWizard();
+                assert(api.getState().seniorityWizard.practicePostponed === false, 'Mantiene el aplazamiento fuera de practicas');
+                api.setState(fresh({ seniorityWizard: { status: 'practice' } }));
+                assert(api.renderSection1().includes('la puntuación real considerada en el concurso es 0'), 'Pierde el aviso ordinario de practicas');
+            });
+            await test('Paso de compensatoria provisional destaca solo el contexto y actualiza la fecha', () => {
+                app.document.getElementById('wizard-status').value = 'provisional';
+                const date = app.document.getElementById('wizard-career-start');
+                const title = app.document.getElementById('wizard-hardship-title');
+                for (const value of ['2020-09-01', '2022-09-01', '']) {
+                    date.value = value;
+                    api.renderSeniorityWizardStep();
+                    const strong = title.querySelector('strong');
+                    assert(strong && title.querySelectorAll('strong').length === 1, 'Falta el contexto destacado');
+                    assert(title.classList.contains('font-normal'), 'Todo el titulo sigue en negrita');
+                    assert(strong.textContent.startsWith('solo durante tu actual provisionalidad'), 'Contexto incorrecto');
+                    if (value) assert(strong.textContent.includes(value === '2020-09-01' ? '01/09/2020' : '01/09/2022'), 'Fecha desactualizada');
+                    else assert(strong.textContent.includes('paso 2'), 'Falta indicacion cuando no hay fecha');
+                }
+            });
+            await test('Cambiar de paso enfoca el titulo sin activar campos de texto', () => {
+                api.setState(fresh());
+                frame.style.width = '320px';
+                app.openSeniorityWizard();
+                app.document.getElementById('wizard-status').value = 'provisional';
+                const dialog = app.document.getElementById('seniority-wizard');
+                for (let step = 0; step < 7; step++) {
+                    app.document.getElementById('wizard-hardship-years').focus();
+                    dialog.dataset.stepIndex = String(step);
+                    api.renderSeniorityWizardStep();
+                    assert(app.document.activeElement.tagName === 'H3', 'Se enfoca un campo en vez del titulo');
+                    assert(!app.document.activeElement.closest('.hidden'), 'Se enfoca un paso oculto');
+                }
+                app.closeSeniorityWizard();
+            });
+            await test('Enter avanza una sola vez y aplica al final en las situaciones del cuestionario', () => {
+                for (const status of ['definitive', 'provisional', 'practice', 'other']) {
+                    api.setState(fresh());
+                    app.openSeniorityWizard();
+                    app.document.getElementById('wizard-status').value = status;
+                    app.setWizardHardshipAnswer('no');
+                    app.setWizardDateValue('wizard-practice-start', '2023-09-01');
+                    app.setWizardDateValue('wizard-career-start', '2024-09-01');
+                    app.setWizardDateValue('wizard-definitive-start', '2025-09-01');
+                    app.setWizardDateValue('wizard-practice-only-start', '2025-09-01');
+                    app.setWizardDateValue('wizard-body-start', '2023-09-01');
+                    app.document.getElementById('wizard-first-definitive').value = 'yes';
+                    app.toggleWizardProvisionalHistory();
+                    app.document.getElementById('wizard-provisional-years').value = '1';
+                    const dialog = app.document.getElementById('seniority-wizard');
+                    const steps = app.getSeniorityWizardSteps();
+                    api.renderSeniorityWizardStep();
+                    for (let index = 0; index < steps.length; index++) {
+                        assert(Number(dialog.dataset.stepIndex) === index, 'Enter omite un paso');
+                        const input = [...steps[index].querySelectorAll('input')]
+                            .find(element => !element.disabled && ['text', 'number'].includes(element.type));
+                        const target = input || steps[index].querySelector('h3');
+                        target.focus();
+                        const enter = new app.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+                        target.dispatchEvent(enter);
+                        assert(enter.defaultPrevented, 'No intercepta Enter en el campo o titulo');
+                        if (index < steps.length - 1) {
+                            assert(Number(dialog.dataset.stepIndex) === index + 1, 'Enter no avanza exactamente un paso');
+                            assert(!dialog.classList.contains('hidden'), 'Aplica antes del ultimo paso');
+                        } else {
+                            assert(dialog.classList.contains('hidden'), 'No aplica al pulsar Enter al final');
+                            assert(api.getState().seniorityWizard.status === status, 'No aplica las respuestas correctas');
+                        }
+                    }
+                }
+            });
+            await test('Enter respeta las validaciones y no altera las respuestas cuando hay errores', () => {
+                api.setState(fresh());
+                app.openSeniorityWizard();
+                const dialog = app.document.getElementById('seniority-wizard');
+                const enter = target => target.dispatchEvent(new app.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+                api.renderSeniorityWizardStep();
+                enter(app.document.activeElement);
+                assert(dialog.dataset.stepIndex === '0', 'Avanza sin situacion actual');
+                assert(!app.document.getElementById('seniority-wizard-error').classList.contains('hidden'), 'No muestra el error de situacion');
+                app.document.getElementById('wizard-status').value = 'definitive';
+                app.setWizardDateValue('wizard-practice-start', '2023-09-01');
+                app.setWizardDateValue('wizard-career-start', '2024-09-01');
+                app.setWizardDateValue('wizard-definitive-start', '2025-09-01');
+                app.setWizardDateValue('wizard-body-start', '2023-09-01');
+                dialog.dataset.stepIndex = '1';
+                api.renderSeniorityWizardStep();
+                const date = app.document.getElementById('wizard-definitive-start-text');
+                date.value = '31/02/2025';
+                app.syncWizardDateText(date);
+                enter(date);
+                assert(dialog.dataset.stepIndex === '1', 'Enter acepta una fecha invalida');
+                assert(!app.document.getElementById('seniority-wizard-error').classList.contains('hidden'), 'No muestra el error de fecha');
+                app.setWizardDateValue('wizard-definitive-start', '2025-09-01');
+                const steps = app.getSeniorityWizardSteps();
+                const historyIndex = steps.findIndex(step => step.querySelector('#wizard-first-definitive'));
+                dialog.dataset.stepIndex = String(historyIndex);
+                api.renderSeniorityWizardStep();
+                enter(app.document.activeElement);
+                assert(Number(dialog.dataset.stepIndex) === historyIndex, 'Enter omite la confirmacion del primer definitivo');
+                app.document.getElementById('wizard-first-definitive').value = 'yes';
+                app.toggleWizardProvisionalHistory();
+                const months = app.document.getElementById('wizard-provisional-months');
+                months.value = '12';
+                enter(months);
+                assert(Number(dialog.dataset.stepIndex) === historyIndex, 'Enter acepta meses invalidos');
+                dialog.dataset.stepIndex = String(steps.length - 1);
+                api.renderSeniorityWizardStep();
+                const before = JSON.stringify(api.getState());
+                enter(app.document.getElementById('wizard-other-lower-years'));
+                assert(!dialog.classList.contains('hidden'), 'Enter cierra el cuestionario con respuestas invalidas');
+                assert(JSON.stringify(api.getState()) === before, 'Enter aplica respuestas invalidas');
+                app.closeSeniorityWizard();
+            });
+            await test('Enter avanza desde la casilla del paso de antiguedad y al perder el foco', () => {
+                api.setState(fresh());
+                app.openSeniorityWizard();
+                app.document.getElementById('wizard-status').value = 'definitive';
+                app.setWizardDateValue('wizard-practice-start', '2023-09-01');
+                const dialog = app.document.getElementById('seniority-wizard');
+                const index = app.getSeniorityWizardSteps().findIndex(step => step.querySelector('#wizard-no-interino'));
+                const checkbox = app.document.getElementById('wizard-no-interino');
+                const date = app.document.getElementById('wizard-body-start-text');
+                for (const useCheckboxFocus of [true, false]) {
+                    dialog.dataset.stepIndex = String(index);
+                    api.renderSeniorityWizardStep();
+                    checkbox.checked = false;
+                    app.toggleNoInterino();
+                    date.focus();
+                    checkbox.checked = true;
+                    checkbox.dispatchEvent(new app.Event('change', { bubbles: true }));
+                    assert(date.disabled, 'No bloquea la fecha automatica');
+                    if (useCheckboxFocus) checkbox.focus();
+                    else app.document.activeElement.blur();
+                    const event = new app.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+                    app.document.activeElement.dispatchEvent(event);
+                    assert(event.defaultPrevented, 'No recibe Enter tras marcar No fui interino/a');
+                    assert(Number(dialog.dataset.stepIndex) === index + 1, 'Enter no avanza al paso siguiente');
+                    assert(checkbox.checked, 'Enter modifica la respuesta de la casilla');
+                }
+                dialog.dataset.stepIndex = String(index);
+                api.renderSeniorityWizardStep();
+                checkbox.focus();
+                const space = new app.KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true });
+                checkbox.dispatchEvent(space);
+                assert(!space.defaultPrevented && Number(dialog.dataset.stepIndex) === index, 'Intercepta Espacio para avanzar');
+                app.closeSeniorityWizard();
+                const enter = new app.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+                app.document.body.dispatchEvent(enter);
+                assert(!enter.defaultPrevented && Number(dialog.dataset.stepIndex) === index, 'Activa el atajo fuera del cuestionario');
+            });
+            await test('Enter no interfiere con controles nativos, modificadores, composicion ni repeticion', () => {
+                api.setState(fresh());
+                app.openSeniorityWizard();
+                const dialog = app.document.getElementById('seniority-wizard');
+                const select = app.document.getElementById('wizard-status');
+                select.value = 'provisional';
+                for (const target of [
+                    select, app.document.getElementById('wizard-next'),
+                    app.document.getElementById('wizard-back')
+                ]) {
+                    const event = new app.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+                    target.dispatchEvent(event);
+                    assert(!event.defaultPrevented, 'Intercepta el teclado de un control nativo');
+                    assert(dialog.dataset.stepIndex === '0', 'El atajo avanza desde un control nativo');
+                }
+                const heading = dialog.querySelector('[data-wizard-step] h3');
+                for (const options of [
+                    { key: 'Escape' }, { key: 'Enter', repeat: true }, { key: 'Enter', isComposing: true },
+                    { key: 'Enter', ctrlKey: true }, { key: 'Enter', altKey: true },
+                    { key: 'Enter', metaKey: true }, { key: 'Enter', shiftKey: true }
+                ]) {
+                    const event = new app.KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...options });
+                    heading.dispatchEvent(event);
+                    assert(!event.defaultPrevented && dialog.dataset.stepIndex === '0', 'Activa el atajo con otra tecla o modificador');
+                }
+                const handled = new app.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+                handled.preventDefault();
+                heading.dispatchEvent(handled);
+                assert(dialog.dataset.stepIndex === '0', 'Procesa un evento ya atendido');
+                app.closeSeniorityWizard();
+                heading.dispatchEvent(new app.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+                assert(dialog.dataset.stepIndex === '0', 'Avanza con el cuestionario cerrado');
+            });
+            await test('Limite real de tutorizacion se avisa sin borrar; tribunales no tiene maximo por anos', () => {
+                api.setState(fresh({ s1_2_1_years: 2 }));
+                app.switchTab(6);
+                const input = app.document.querySelector('[name="s6_6_tutor_aspirantes"]');
+                const notice = app.document.querySelector('[data-service-count="s6_6_tutor_aspirantes"]');
+                assert(notice.classList.contains('hidden'), 'Aviso visible sin exceso');
+                input.value = '5';
+                api.handleInput(input);
+                assert(api.getState().s6_6_tutor_aspirantes === 5, 'Entrada borrada');
+                assert(notice.classList.contains('text-red-600'), 'No muestra aviso rojo');
+                assert(!notice.classList.contains('hidden'), 'Aviso oculto con exceso');
+                near(api.Calculators.calc66(api.getState()), 0.6);
+                assert(!app.document.querySelector('[name="s6_5_tribunales"]').hasAttribute('max'), 'Mantiene un maximo artificial de tribunales');
+                assert(!app.document.querySelector('#main-content').textContent.includes('Infinity'), 'Muestra un limite infinito');
+                input.value = '2';
+                api.handleInput(input);
+                assert(notice.classList.contains('hidden'), 'Aviso visible al corregir el exceso');
+            });
+            await test('Resumen e impresion muestran disclaimer y cantidades efectivamente computadas', () => {
+                api.setState(fresh({ s1_2_1_years: 2, s4_1_director_years: 9, s6_6_tutor_aspirantes: 9 }));
+                const summary = parsed(api.renderSummary());
+                assert(summary.querySelector('.simulation-notice'), 'Falta aviso de simulacion');
+                assert(!summary.querySelector('.simulation-notice').classList.contains('no-print'), 'Aviso oculto al imprimir');
+                assert(api.renderServiceLimitSummary().includes('6.6 Cursos de tutorización'), 'Falta explicacion del limite real');
+                assert(!api.renderServiceLimitSummary().includes('4.1 Dirección'), 'Mantiene un limite artificial de cargos');
+                assert(parsed(api.renderBreakdown()).textContent.includes('Dirección (9 años y 0 meses)'), 'Desglose recorta cargos anteriores admisibles');
+                assert(summary.textContent.includes('importes brutos estimados') && summary.textContent.includes('los totales aplican los topes'), 'No distingue lineas brutas y totales limitados');
+                assert(api.renderBreakdown().includes('funcionario/a en prácticas'), 'Terminologia no uniforme');
+            });
+            await test('Grados completos y obtenidos desde otra titulacion tienen distinta tarifa y comparten tope', () => {
+                const s = fresh({ s3_2_1_grados: 1, s3_2_1_grados_adaptacion: 1 });
+                near(api.Calculators.calc32(s), 7.5);
+                near(api.Calculators.section3({ ...s, s3_1_1_doctor: 1 }), 10);
+                api.setState(s);
+                app.switchTab(3);
+                const input = app.document.querySelector('[name="s3_2_1_grados_adaptacion"]');
+                input.value = '2';
+                api.handleInput(input);
+                near(api.Calculators.calc32(api.getState()), 10);
+                const breakdown = parsed(api.renderBreakdown()).textContent;
+                assert(breakdown.includes('Grado adicional completo') && breakdown.includes('Grados desde otras titulaciones'), 'No conserva ambas modalidades en el informe');
+            });
+            await test('Literatura distingue 3, 4, 5 y mas autores; premios artisticos distinguen las nueve categorias', () => {
+                for (const [field, expected] of [
+                    ['s6_1_obras_literarias_3autores', 0.4], ['s6_1_obras_literarias_4autores', 0.3],
+                    ['s6_1_obras_literarias_5autores', 0.2], ['s6_1_obras_literarias_mas5autores', 0.1]
+                ]) near(api.Calculators.calc61(fresh({ [field]: 1 })), expected);
+                for (const [scope, rates] of [['intl', [1.5, 0.75, 0.5]], ['nat', [1, 0.5, 0.25]], ['auto', [0.5, 0.25, 0.1]]]) {
+                    rates.forEach((rate, index) => {
+                        const name = `s6_3_premios_${scope}${index ? `_${index + 1}` : ''}`;
+                        near(api.Calculators.calc63(fresh({ [name]: 1 })), rate);
+                    });
+                }
+                api.setState(fresh({ s6_3_premios_nat_2: 1, s6_1_obras_literarias_4autores: 1 }));
+                const breakdown = parsed(api.renderBreakdown()).textContent;
+                assert(breakdown.includes('Nacional: 2.º premio') && breakdown.includes('Obra literaria de 4 autores'), 'El informe no distingue las categorias nuevas');
+                near(api.Calculators.calc63(fresh({ s6_3_premios_intl: 5 })), 2.5);
+            });
+            await test('Datos antiguos ambiguos conservan las cifras y requieren revision antes de puntuarlas', () => {
+                const nativeGetItem = app.Storage.prototype.getItem;
+                const key = app.eval('STORAGE_KEY');
+                let saved = { s6_1_obras_literarias_3autores: 1, s6_3_premios_nat: 1 };
+                app.Storage.prototype.getItem = function(name) { return name === key ? JSON.stringify(saved) : nativeGetItem.call(this, name); };
+                try {
+                    api.loadState();
+                    const s = api.getState();
+                    assert(s.literaryAuthorsReview && s.artPrizesReview, 'Interpreta los grupos antiguos sin avisar');
+                    assert(s.s6_1_obras_literarias_3autores === 1 && s.s6_3_premios_nat === 1, 'Borra las cifras antiguas');
+                    near(api.Calculators.calc61(s), 0);
+                    near(api.Calculators.calc63(s), 0);
+                    app.switchTab(1);
+                    assert(app.document.querySelector('[data-pending-merit-review]'), 'No avisa de la revision al entrar por otra pestana');
+                    assert(parsed(api.renderSummary()).querySelectorAll('[data-merit-review]').length === 2, 'El informe oculta las revisiones pendientes');
+                    s.s6_1_obras_literarias_3autores = 0;
+                    s.s6_1_obras_literarias_4autores = 1;
+                    s.s6_3_premios_nat = 0;
+                    s.s6_3_premios_nat_2 = 1;
+                    app.confirmMeritReview('literaryAuthorsReview');
+                    app.confirmMeritReview('artPrizesReview');
+                    near(api.Calculators.calc61(api.getState()), 0.3);
+                    near(api.Calculators.calc63(api.getState()), 0.5);
+                    saved = structuredClone(api.getState());
+                    api.loadState();
+                    assert(!api.getState().literaryAuthorsReview && !api.getState().artPrizesReview, 'Vuelve a bloquear datos ya revisados');
+                    near(api.Calculators.calc63(api.getState()), 0.5);
+                } finally {
+                    app.Storage.prototype.getItem = nativeGetItem;
+                }
+            });
+            await test('Condiciones deportivas se valoran una vez, no por certificados o anos', () => {
+                near(api.Calculators.calc63(fresh({ s6_3_deportista_nivel: 8 })), 1);
+                near(api.Calculators.calc63(fresh({ s6_3_deportista_rendimiento: 8 })), 0.5);
+                const s = fresh({ s6_3_deportista_nivel: true, s6_3_deportista_rendimiento: true });
+                near(api.Calculators.calc63(s), 1.5);
+                api.setState(s);
+                app.switchTab(6);
+                const input = app.document.querySelector('[name="s6_3_deportista_nivel"]');
+                assert(input.type === 'checkbox' && input.checked, 'Mantiene un contador deportivo');
+                input.click();
+                near(api.Calculators.calc63(api.getState()), 0.5);
+                api.setState(fresh({ s6_3_deportista_nivel: 8 }));
+                assert(api.renderSummary().includes('no se multiplica su puntuación'), 'Corrige datos repetidos sin informar');
+            });
+            await test('Reparto de meritos aplica el minimo solo en los supuestos previstos', () => {
+                near(api.getProrationResult('s6_2_intl_1', 100).points, 0.015);
+                near(api.getProrationResult('s6_2_intl_1', 100, true).points, 0.05);
+                near(api.getProrationResult('s6_3_premios_intl', 100, true).points, 0.015);
+                for (const field of ['s6_3_espectaculos_gran', 's6_3_actuaciones_secundarias', 's6_3_exposiciones', 's6_3_conservador_part']) {
+                    near(api.getProrationResult(field, 100).points, 0.05);
+                }
+                for (const number of [0, -1, 1.5, NaN]) assert(api.getProrationResult('s6_3_exposiciones', number).error, 'Acepta participantes invalidos');
+                api.setState(fresh({ s6_3_exposiciones: 1 }));
+                app.switchTab(6);
+                app.document.querySelector('#proration-merit').value = 's6_3_exposiciones';
+                app.document.querySelector('#proration-participants').value = '20';
+                app.updateProrationPreview();
+                const add = app.document.querySelector('#proration-add');
+                add.click();
+                near(api.getState().s6_3_exposiciones, 1.1);
+                near(api.Calculators.calc63(api.getState()), 0.55);
+                add.click();
+                near(api.getState().s6_3_exposiciones, 1.1);
+                assert(app.document.querySelector('[name="s6_3_exposiciones"]').value === '1,1', 'No muestra las unidades equivalentes acumuladas');
+            });
+            await test('Numeros invalidos no se redondean, borran ni convierten en puntuaciones plausibles', () => {
+                for (const [name, value] of [
+                    ['s3_1_1_doctor', '0.5'], ['s3_2_1_grados_adaptacion', '1.25'],
+                    ['s4_1_director_years', '1.5'], ['s4_1_director_months', '12'],
+                    ['s6_6_tutor_master_grado', '-2']
+                ]) {
+                    api.setState(fresh());
+                    app.switchTab(Number(name[1]));
+                    const input = app.document.querySelector(`[name="${name}"]`);
+                    input.value = value;
+                    api.handleInput(input);
+                    assert(String(api.getState()[name]) === value, `Altera el dato invalido ${name}`);
+                    assert(input.getAttribute('aria-invalid') === 'true' && !input.checkValidity(), 'No senala el error');
+                    assert(app.document.querySelector('#numeric-validation-notice').textContent.includes('pendientes de corregir'), 'No explica el total pendiente');
+                    assert(Number.isNaN(api.Calculators.total(api.getState())), 'Suma una cantidad invalida');
+                    assert(app.document.querySelector('#header-total-score').textContent === '—', 'El total parece una puntuacion valida');
+                    input.value = '1';
+                    api.handleInput(input);
+                    assert(!api.getNumericValidationIssues(api.getState()).length, 'El error no se resuelve al corregir');
+                    assert(!app.document.querySelector('#numeric-validation-notice').textContent, 'Conserva el aviso despues de corregir');
+                }
+                near(api.Calculators.calc51(fresh({ s5_1_horas: 19.5 })), 0.1);
+                near(api.Calculators.calc52(fresh({ s5_2_horas: 5.5 })), 0.1);
+                near(api.Calculators.calc62(fresh({ s6_2_intl_1: 0.5 })), 0.75);
+                assert(Number.isNaN(api.Calculators.calc31(fresh({ s3_1_1_doctor: 0.5 }))), 'La funcion de calculo acepta medio doctorado');
+            });
+            await test('Datos numericos antiguos invalidos permanecen pendientes, no se sustituyen por cero', () => {
+                const nativeGetItem = app.Storage.prototype.getItem;
+                const key = app.eval('STORAGE_KEY');
+                app.Storage.prototype.getItem = function(name) {
+                    return name === key ? JSON.stringify({ s3_1_1_doctor: 0.5, s4_1_director_months: 12, s5_1_horas: 'incorrecto' }) : nativeGetItem.call(this, name);
+                };
+                try {
+                    api.loadState();
+                    assert(api.getState().s3_1_1_doctor === 0.5 && api.getState().s5_1_horas === 'incorrecto', 'Borra un dato antiguo invalido');
+                    assert(api.getNumericValidationIssues(api.getState()).length === 3, 'No identifica todos los datos pendientes');
+                    assert(Number.isNaN(api.Calculators.total(api.getState())), 'Produce un total con datos invalidos');
+                    app.switchTab(8);
+                    assert(app.document.querySelector('#numeric-validation-notice').querySelectorAll('li').length === 3, 'Faltan errores recuperados en el resumen');
+                    assert(!api.renderSummary().includes('NaN'), 'Muestra un NaN en el informe');
+                } finally {
+                    app.Storage.prototype.getItem = nativeGetItem;
+                }
+            });
+            await test('Linguaskill y TOEFL C2 acreditan C1 bilingue sin perder ni regalar puntos ACLES', () => {
+                for (const [certificado, id] of [['Linguaskill C2', 'linguaskill-c1'], ['TOEFL iBT 114–120', 'toefl-c1']]) {
+                    api.setState(fresh({ idiomas: [{ idioma: 'Inglés', origen: 'ACLES', certificado, nivel: 'C2' }] }));
+                    app.switchTab(5);
+                    api.setBilingualAnswer('enabled', true);
+                    api.setBilingualAnswer('specialty', '590005');
+                    assert(api.getState().bilingual.certificate === id && api.getState().bilingual.certificateLevel === 'C1', 'No sincroniza la equivalencia del anexo');
+                    assert(api.getBilingualResult(api.getState()).status === 'pending', 'Omite confirmar las condiciones');
+                    api.setBilingualAnswer('conditionsConfirmed', true);
+                    assert(api.getBilingualResult(api.getState()).status === 'yes', 'No admite el titulo confirmado');
+                    near(api.Calculators.calc55(api.getState()), 4);
+                    assert(api.getState().idiomas.length === 1 && api.getState().idiomas[0].nivel === 'C2', 'Rebaja o duplica el merito C2');
+                }
+                const b1 = fresh({ idiomas: [{ idioma: 'Inglés', origen: 'ACLES', certificado: 'LanguageCert International ESOL Achiever (B1)', nivel: 'B1' }],
+                    bilingual: { ...api.INITIAL_STATE.bilingual, enabled: true, specialty: '590005', language: 'Inglés' } });
+                near(api.Calculators.calc55(b1), 1);
+                assert(api.getBilingualResult(b1).status === 'pending', 'Un B1 basta para el requisito bilingue');
+            });
+            await test('Aplazamiento solo altera la puntuacion real en el segundo ano de nombramiento', () => {
+                for (const [practiceOnlyStartDate, eligible] of [['2025-09-01', true], ['2024-09-01', false], ['2026-09-01', false], ['', false]]) {
+                    api.setState(fresh({ seniorityWizard: { status: 'practice', practicePostponed: true, practiceOnlyStartDate } }));
+                    assert(api.hasEligiblePostponedPractice(api.getState()) === eligible, `Excepcion incorrecta para ${practiceOnlyStartDate}`);
+                    assert(api.renderSection1().includes('se adjudica según tu puntuación') === eligible, 'El aviso no refleja la elegibilidad');
+                }
+                api.setState(fresh({ seniorityWizard: { status: 'practice', practicePostponed: true, practiceOnlyStartDate: '2024-09-01' } }));
+                app.openSeniorityWizard();
+                const step = app.document.getElementById('wizard-postponed-practice').closest('[data-wizard-step]');
+                assert(app.validateSeniorityWizardStep(step).includes('segundo año'), 'El cuestionario acepta la excepcion en otro curso');
+                app.setWizardDateValue('wizard-practice-only-start', '2025-09-01');
+                assert(!app.validateSeniorityWizardStep(step), 'Rechaza un aplazamiento en segundo ano');
+                app.closeSeniorityWizard();
+            });
+            await test('Intervalos largos entre practicas y carrera avisan pero no bloquean fechas validas', () => {
+                api.setState(fresh());
+                app.openSeniorityWizard();
+                app.document.getElementById('wizard-status').value = 'provisional';
+                app.setWizardDateValue('wizard-practice-start', '2020-09-01');
+                app.setWizardDateValue('wizard-career-start', '2024-09-01');
+                app.setWizardDateValue('wizard-body-start', '2020-09-01');
+                app.setWizardHardshipAnswer('no');
+                app.renderSeniorityWizardStep();
+                assert(!app.validarDuracionPracticas(), 'Bloquea un aplazamiento prolongado');
+                const warning = app.document.getElementById('wizard-practice-warning');
+                assert(!warning.classList.contains('hidden') && warning.classList.contains('text-amber-700'), 'No avisa del intervalo');
+                app.applySeniorityWizard();
+                assert(api.getState().seniorityWizard.careerStartDate === '2024-09-01', 'No aplica fechas validas');
+                assert(app.getPracticeCareerDateError('2024-09-01', '2020-09-01'), 'Acepta carrera anterior a practicas');
+            });
+            await test('Acumulacion excepcional habilita 1.1.1 provisional sin duplicar servicios', () => {
+                const s = fresh({ s1_2_1_years: 10, s1_1_1_years: 4, s1_1_2_years: 9, s1_1_3_years: 10,
+                    seniorityWizard: { status: 'provisional', exceptionalAccumulation: true } });
+                const limited = api.getLimitedMeritState(s);
+                assert(limited.s1_1_1_years === 4 && limited.s1_1_2_years === 6 && limited.s1_1_3_years === 10, 'No respeta la acumulacion y el limite conjunto');
+                near(api.Calculators.calc11(s), 86);
+                assert(JSON.stringify(api.getLimitedMeritState(limited)) === JSON.stringify(limited), 'La acumulacion no es estable');
+                api.setState(s);
+                app.switchTab(1);
+                assert(!app.document.querySelector('[name="s1_1_1_years"]').disabled, 'No habilita el supuesto especial');
+                app.setExceptionalAccumulation(false);
+                assert(app.document.querySelector('[name="s1_1_1_years"]').disabled && api.getState().s1_1_1_years === 4, 'Borra servicios al desmarcar');
+                assert(api.getLimitedMeritState(api.getState()).s1_1_1_years === 0, 'Extiende la excepcion a toda la provisionalidad');
+                app.openSeniorityWizard();
+                app.document.getElementById('wizard-exceptional-accumulation').checked = true;
+                app.toggleWizardExceptionalFields();
+                app.renderSeniorityWizardStep();
+                assert(app.document.getElementById('wizard-hardship-title').textContent.includes('periodos excepcionalmente acumulables'), 'El titulo contradice la acumulacion excepcional');
+                assert(!app.document.getElementById('wizard-accumulated-years').disabled, 'No permite declarar servicios acumulables');
+                app.setWizardDateValue('wizard-practice-start', '2009-09-01');
+                app.setWizardDateValue('wizard-career-start', '2010-09-01');
+                app.setWizardDateValue('wizard-body-start', '2009-09-01');
+                app.document.getElementById('wizard-accumulated-years').value = '4';
+                app.document.getElementById('wizard-accumulated-provisional-years').value = '2';
+                app.setWizardHardshipAnswer('no');
+                app.applySeniorityWizard();
+                assert(api.getState().seniorityWizard.exceptionalAccumulation && api.getState().s1_1_1_years === 4 && api.getState().s1_1_2_years === 2, 'El cuestionario pierde la distribucion declarada');
+                assert(!api.INITIAL_STATE.seniorityWizard.exceptionalAccumulation, 'La casilla altera el estado inicial');
+            });
+            await test('Sectores incluye diez especialidades sin inventar perfiles bilingues', () => {
+                const codes = Array.from({ length: 10 }, (_, index) => String(index + 1).padStart(3, '0'));
+                api.setState(fresh({ puestos: { ...api.INITIAL_STATE.puestos, cuerpo: 'sectores', especialidades: codes } }));
+                const section = parsed(api.renderPositionsSection());
+                for (const code of codes) assert(section.textContent.includes(`${code} · `), `Falta la especialidad ${code}`);
+                assert(app.getPuestoBilingualSpecialties().length === 4, 'Confunde el catalogo general con el bilingue');
+                assert(api.renderPuestoFinalSummary().includes('Soldadura'), 'El resumen omite especialidades no bilingues');
+            });
+            await test('Resumen de Maestros conserva CPR, ESO, PT/AL, adultos y EOE con sus condiciones', () => {
+                api.setState(fresh({ puestos: { ...api.INITIAL_STATE.puestos, cuerpo: 'maestros', especialidades: ['032', '036', '037', '038'],
+                    maestrosEso: true, maestrosEducacionPermanente: true, maestrosEoe: true } }));
+                const summary = parsed(api.renderPuestoFinalSummary()).textContent;
+                for (const text of ['Colegios Públicos Rurales', '(060)', '(061)', '021–028', 'Educación Permanente', 'centros penitenciarios', 'Audición y Lenguaje en EOE']) {
+                    assert(summary.includes(text), `Falta ${text} en el resultado final`);
+                }
+                api.getState().puestos.maestrosEducacionPermanente = false;
+                assert(api.renderPuestoFinalSummary().includes('Educación Permanente y centros penitenciarios: Inglés o Primaria y 2 años'), 'No mantiene pendiente el requisito de carrera');
+            });
+            await test('Revisiones, errores y reparto abierto caben en movil claro y oscuro', async () => {
+                const widthBefore = frame.style.width;
+                try {
+                    for (const width of [320, 375, 430]) {
+                        frame.style.width = `${width}px`;
+                        for (const dark of [false, true]) {
+                            app.document.documentElement.classList.toggle('dark', dark);
+                            api.setState(fresh({ s3_1_1_doctor: 0.5, literaryAuthorsReview: true, artPrizesReview: true,
+                                seniorityWizard: { status: 'provisional', exceptionalAccumulation: true } }));
+                            app.switchTab(6);
+                            app.document.getElementById('proration-merit').closest('details').open = true;
+                            await new Promise(resolve => setTimeout(resolve, 50));
+                            const root = app.document.documentElement;
+                            assert(root.scrollWidth <= root.clientWidth, `Los avisos o el reparto desbordan a ${width}px`);
+                            app.openSeniorityWizard();
+                            const fields = app.document.getElementById('wizard-exceptional-fields');
+                            assert(!fields.classList.contains('hidden') && fields.scrollWidth <= fields.clientWidth, 'Los campos especiales desbordan');
+                            app.closeSeniorityWizard();
+                        }
+                    }
+                } finally {
+                    frame.style.width = widthBefore;
+                    app.document.documentElement.classList.remove('dark');
+                    app.closeSeniorityWizard();
+                }
+            });
+            await test('La caja de ayuda intercepta los toques sobre botones situados debajo', async () => {
+                api.setState(fresh({ s4_3_tutoria_antes_2007: 'no' }));
+                frame.style.width = '375px';
+                app.closeLanding();
+                app.switchTab(4);
+                const trigger = app.document.querySelector('[aria-describedby="tutoring-start-info"]');
+                trigger.focus();
+                await new Promise(resolve => setTimeout(resolve, 350));
+                const tooltip = app.document.getElementById('tutoring-start-info');
+                const bounds = tooltip.getBoundingClientRect();
+                const button = app.document.createElement('button');
+                let clicked = false;
+                button.onclick = () => { clicked = true; };
+                button.style.cssText = `position:fixed;left:${bounds.left}px;top:${bounds.top}px;width:${bounds.width}px;height:${bounds.height}px`;
+                app.document.getElementById('main-content').append(button);
+                try {
+                    const target = app.document.elementFromPoint(bounds.left + bounds.width / 2, bounds.top + bounds.height / 2);
+                    assert(target === tooltip || tooltip.contains(target), `El toque atraviesa la ayuda: ${target?.outerHTML.slice(0, 180)}, ${app.getComputedStyle(tooltip).visibility}, ${app.getComputedStyle(tooltip).pointerEvents}`);
+                    target.click();
+                    assert(!clicked, 'Se activa el boton inferior');
+                } finally {
+                    button.remove();
+                    trigger.blur();
+                }
+            });
+            await test('Primera y ultima pestana quedan fuera de las flechas en movil', () => {
+                frame.style.width = '375px';
+                for (const tab of [1, 7]) {
+                    app.switchTab(tab);
+                    const active = app.document.getElementById(`tab-${tab}`).getBoundingClientRect();
+                    const left = app.document.getElementById('tabs-scroll-left').getBoundingClientRect();
+                    const right = app.document.getElementById('tabs-scroll-right').getBoundingClientRect();
+                    assert(active.left >= left.right - 1, 'La flecha izquierda tapa la pestana');
+                    assert(active.right <= right.left + 1, 'La flecha derecha tapa la pestana');
+                }
+            });
+            await test('Sin desbordamiento en todas las pestanas, modos y cambios de ancho', async () => {
+                api.setState(fresh({
+                    s1_2_1_years: 40, s1_1_1_years: 40, s3_1_1_doctor: 99,
+                    lang33Mode: 'eoi', lang55Mode: 'other', s5_4_competencia_digital: 'C2',
+                    idiomas: [
+                        { idioma: 'Inglés', nivel: 'C2', origen: 'EOI' },
+                        { idioma: 'Francés', nivel: '', origen: 'ACLES' }
+                    ]
+                }));
+                app.closeLanding();
+                for (const width of [320, 360, 375, 390, 430, 640, 768, 1024, 320]) {
+                    frame.style.width = `${width}px`;
+                    for (const dark of [false, true]) {
+                      app.document.documentElement.classList.toggle('dark', dark);
+                      for (let tab = 1; tab <= 7; tab++) {
+                        app.switchTab(tab);
+                        await new Promise(resolve => setTimeout(resolve, 50));
+                        const root = app.document.documentElement;
+                        assert(root.scrollWidth <= root.clientWidth, `${width}px, pestana ${tab}, oscuro=${dark}: ${root.scrollWidth}px > ${root.clientWidth}px`);
+                      }
+                    }
+                }
+            });
+            window.testResults = results;
+            document.body.dataset.testStatus = results.every(r => r.passed) ? 'passed' : 'failed';
+            renderResults();
+        };
+        frame.src = `../index.html?calculator-tests&revision=${Date.now()}`;
+    </script>
+</body>
+</html>
