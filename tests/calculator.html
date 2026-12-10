@@ -50,12 +50,14 @@
             };
             await test('Bienvenida y pie muestran los contactos del sindicato', () => {
                 let expectedLinks;
-                for (const context of ['landing', 1, 8]) {
+                for (const context of ['landing', 1, 2, 3, 4, 5, 6, 7, 8]) {
                     if (context !== 'landing') app.switchTab(context);
                     const container = context === 'landing'
                         ? app.document.querySelector('#landing-page')
                         : app.document.querySelector('.credits-wave-credit');
                     const links = [...container.querySelectorAll('.union-contact a')];
+                    assert(!container.querySelector('a[href="https://github.com/fcallejah/calculadoraCGT"]'), 'Se conserva el enlace del repositorio original');
+                    assert(!container.textContent.includes('Basada en la'), 'Se conserva la atribución');
                     const destinations = links.map(link => link.href);
                     assert(links.length === 9, `Enlaces incorrectos en ${context}`);
                     if (expectedLinks) assert(JSON.stringify(destinations) === JSON.stringify(expectedLinks), 'Los contactos no coinciden');
